@@ -80,7 +80,21 @@ Place your web UI files (`index.html`, `global.css`, JS files etc.) in the root 
 
 ### 2. Flash the Firmware
 
-Open the project in Arduino IDE or PlatformIO, select your ESP32 board, and flash.
+**Arduino IDE / PlatformIO:** open `Discreet.ino`, select your ESP32 board, set
+*Tools → Partition Scheme → Minimal SPIFFS (1.9MB APP with OTA)*, and flash. The
+firmware already uses ~89% of the default 1.2 MB app partition.
+
+**Command line (no IDE):** `tools/firmware/` installs pinned versions of `arduino-cli`,
+the ESP32 core and the libraries, then builds and flashes:
+
+```bash
+node tools/firmware/build.mjs setup     # one time, ~1.5 GB of toolchain in .tools/
+node tools/firmware/build.mjs build     # -> .build/esp32/
+node tools/firmware/build.mjs upload    # auto-detects the board
+node tools/firmware/build.mjs monitor   # serial console
+```
+
+Details, board quirks and the partition note: [tools/firmware/README.md](tools/firmware/README.md).
 
 ### 3. Access the UI
 
