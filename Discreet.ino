@@ -135,6 +135,21 @@ int offcount = 0;
 
 DimmableLight light(thyristorPin);
 
+// ===== Serial diagnostics =====
+// Always on: a one-off warning when the thermocouple goes invalid (the heater is
+// forced off and the UI only shows an odd temperature) and a [cfg] summary at boot.
+// SERIAL_DEBUG adds a status line every DBG_INTERVAL ms and the load cell trace.
+//   build with -DSERIAL_DEBUG=1 (and optionally -DDBG_INTERVAL=250)
+#ifndef SERIAL_DEBUG
+#define SERIAL_DEBUG 0
+#endif
+#ifndef DBG_INTERVAL
+#define DBG_INTERVAL 1000
+#endif
+bool probeFault = false;     // true while the thermocouple reading is rejected
+bool configLoaded = false;   // config.json was read from the SD card
+unsigned long lastDbgTime = 0;
+
 //Functions
 void handleApplyTheme() {
 
@@ -422,7 +437,16 @@ void runPID() {
   
     if (isnan(input) || input < 0 || input > 160) {
       digitalWrite(SSR_PIN, LOW); // SSR Off
+      if (!probeFault) {  // once per fault, not 4x a second
+        probeFault = true;
+        Serial.printf("[warn] thermocouple invalid (%s) -> heater forced off\n",
+                      isnan(input) ? "no reading" : input < 0 ? "below 0 C" : "above 160 C");
+      }
       return; // Exit function, SSR stays off
+    }
+    if (probeFault) {
+      probeFault = false;
+      Serial.printf("[warn] thermocouple back: %.2f C\n", input);
     }
 
     myPID.Compute();
@@ -619,6 +643,7 @@ void loadSDConfig() {
     deserializeJson(doc, configFile);
     configFile.close();
     
+    configLoaded = true;
     ssid = doc["ssid"] | "";
     password = doc["password"] | "";
     Kp = doc["Kp"] | Kp;
@@ -796,10 +821,12 @@ void loadCellTask(void* param) {
 
     loadCellValid = !first && (millis() - lastSample < 1000);
 
+#if SERIAL_DEBUG
     if (millis() - lastDebug >= 500) {
       lastDebug = millis();
       Serial.printf("LoadCell: %.1f g  valid=%d\n", loadCellWeight, loadCellValid);
     }
+#endif
 
     vTaskDelay(pdMS_TO_TICKS(20));
   }
@@ -819,6 +846,35 @@ static float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
   doc[key] = v;
   return v;
 }
+
+// What the firmware is actually running with, which is not always what config.json
+// says: the PID tunings, for one, only change when the config page is saved.
+void printConfig() {
+  Serial.printf("[cfg] config.json %s\n", configLoaded ? "loaded" : "NOT loaded, using built-in defaults");
+  Serial.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d\n",
+                setpoint - offset, setpoint, offset, steamSetpoint - offset, PIDonly);
+  Serial.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
+                myPID.GetKp(), myPID.GetKi(), myPID.GetKd(), Kp, Ki, Kd);
+  if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
+    Serial.println("[cfg] PID tunings differ from config.json until the config page is saved");
+  }
+  Serial.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
+                preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
+}
+
+#if SERIAL_DEBUG
+void debugStatus() {
+  unsigned long now = millis();
+  if (now - lastDbgTime < DBG_INTERVAL) return;
+  lastDbgTime = now;
+  Serial.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
+                input, setpoint, output, probeFault ? " PROBE FAULT" : "",
+                currentPressure, PressureTarget, pumppower,
+                acDetected, elapsedTime / 1000.0,
+                weightSource == 2 ? loadCellWeight : scaleWeight, weightSource,
+                ESP.getFreeHeap());
+}
+#endif
 
 void setup() {
   digitalWrite(RELAY_PIN, !RELAY_ON);
@@ -880,6 +936,8 @@ void setup() {
   xTaskCreatePinnedToCore(loadCellTask, "loadcell", 4096, NULL, 1, NULL, 0);
   // Load cell END
 
+  printConfig();
+
   delay(2000); //delay before anything starts happening.
   //setpoint = 10; // OVERIDE FOR DEVELOPMENT
 
@@ -892,6 +950,9 @@ void loop() {
   GetPressure();
   runPID();
   steam();
+#if SERIAL_DEBUG
+  debugStatus();
+#endif
 
   // AC detection
   if (digitalRead(syncPin) == LOW && !acDetected && !PIDonly) {
