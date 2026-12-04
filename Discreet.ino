@@ -664,9 +664,9 @@ void loadSDConfig() {
     Kp = 80;
     Ki = 6;
     Kd = 55;
-    setpoint = 93;
     offset = 9;
-    setpointBoot = setpoint + offset;
+    setpoint = 93 + offset;   // same as the SD path: the PID target includes the probe offset
+    setpointBoot = setpoint;
     steamSetpoint = 140 + offset;
   } 
   
