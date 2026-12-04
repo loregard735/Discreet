@@ -847,8 +847,8 @@ static float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
   return v;
 }
 
-// What the firmware is actually running with, which is not always what config.json
-// says: the PID tunings, for one, only change when the config page is saved.
+// What the firmware is actually running with, read back from the live objects
+// rather than from config.json.
 void printConfig() {
   Serial.printf("[cfg] config.json %s\n", configLoaded ? "loaded" : "NOT loaded, using built-in defaults");
   Serial.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d\n",
@@ -856,7 +856,7 @@ void printConfig() {
   Serial.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
                 myPID.GetKp(), myPID.GetKi(), myPID.GetKd(), Kp, Ki, Kd);
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
-    Serial.println("[cfg] PID tunings differ from config.json until the config page is saved");
+    Serial.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
   }
   Serial.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
@@ -912,6 +912,7 @@ void setup() {
   DimmableLight::begin();
 
   // PID setup
+  myPID.SetTunings(Kp, Ki, Kd); // the PID object was built with the compiled-in defaults, before config.json was read
   myPID.SetSampleTime(250); 
   myPID.SetOutputLimits(0, 255);
   myPID.SetMode(AUTOMATIC);
