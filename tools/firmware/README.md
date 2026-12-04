@@ -16,6 +16,7 @@ node tools/firmware/build.mjs doctor    # what is installed
 |---|---|
 | `setup` | Downloads `arduino-cli`, the ESP32 core and the libraries into `.tools/firmware/` |
 | `build` | Compiles the sketch for `esp32:esp32:esp32` (`min_spiffs` partitions), writes `.build/esp32/` |
+| `build -DSERIAL_DEBUG=1` | Same, with extra defines for the sketch (any `-DNAME[=value]`) |
 | `build --verbose-logs` | Same, with the board option `DebugLevel=verbose` (chatty core/Wi-Fi/BLE logs on serial) |
 | `ports` | Lists connected boards (`arduino-cli board list`) |
 | `info` | `esptool flash_id`: chip, flash size and MAC — confirms `min_spiffs` will fit (needs 4 MB) |

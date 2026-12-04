@@ -3,6 +3,7 @@
 //
 //   node tools/firmware/build.mjs setup      # download arduino-cli, ESP32 core, libraries
 //   node tools/firmware/build.mjs build      # compile Discreet.ino -> .build/esp32/
+//                                            #   (-DNAME=value passes a define, e.g. -DSERIAL_DEBUG=1)
 //   node tools/firmware/build.mjs monitor    # serial console (auto-detects the port)
 //   node tools/firmware/build.mjs upload     # flash over USB (esptool)
 //   node tools/firmware/build.mjs ports      # list boards connected
@@ -201,16 +202,20 @@ function setup() {
 
 // ── commands ──────────────────────────────────────────────────────────────────
 
-function build({ verboseLogs = false } = {}) {
+function build({ verboseLogs = false, defines = [] } = {}) {
   if (!fs.existsSync(CLI)) fail('toolchain missing — run: node tools/firmware/build.mjs setup');
   fs.mkdirSync(OUTPUT, { recursive: true });
 
   // The core's own log level is a board option. Overriding build.extra_flags instead
   // would also wipe -DESP32 and the other defines the core puts there.
   const target = verboseLogs ? fqbn({ DebugLevel: 'verbose' }) : FQBN;
-  const args = ['compile', '--fqbn', target, '--output-dir', OUTPUT, '--warnings', 'default', REPO];
+  const args = ['compile', '--fqbn', target, '--output-dir', OUTPUT, '--warnings', 'default'];
+  // -DNAME[=value] on the command line goes to the sketch's compiler flags, through the
+  // hook the core leaves empty for this (compiler.cpp.extra_flags).
+  if (defines.length) args.push('--build-property', `compiler.cpp.extra_flags=${defines.join(' ')}`);
+  args.push(REPO);
 
-  log(`compiling Discreet.ino for ${target}…`);
+  log(`compiling Discreet.ino for ${target}${defines.length ? ` with ${defines.join(' ')}` : ''}…`);
   let out = '';
   try {
     // stdout is captured for the size report, stderr (warnings) goes straight through.
@@ -482,7 +487,7 @@ switch (cmd) {
     setup();
     break;
   case 'build':
-    build({ verboseLogs: rest.includes('--verbose-logs') });
+    build({ verboseLogs: rest.includes('--verbose-logs'), defines: rest.filter((a) => a.startsWith('-D')) });
     break;
   case 'all':
     setup();
