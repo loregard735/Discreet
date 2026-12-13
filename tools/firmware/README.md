@@ -24,6 +24,7 @@ node tools/firmware/build.mjs doctor    # what is installed
 | `setup` | Downloads `arduino-cli`, the ESP32 core and the libraries into the toolchain folder above |
 | `build` | Compiles the sketch for `esp32:esp32:esp32` (`min_spiffs` partitions), writes `.build/esp32/` |
 | `build -DSERIAL_DEBUG=1` | Same, with extra defines for the sketch (any `-DNAME[=value]`) |
+| `build -DNETWORK_FREQ_FIXED_50HZ` | Dimmer for 50 Hz mains. By default `build` adds `-DNETWORK_FREQ_FIXED_60HZ -DFILTER_INT_PERIOD`, see [Dimmer flags](#dimmer-flags) |
 | `build --verbose-logs` | Same, with the board option `DebugLevel=verbose` (chatty core/Wi-Fi/BLE logs on serial) |
 | `ports` | Lists connected boards (`arduino-cli board list`) |
 | `info` | `esptool flash_id`: chip, flash size and MAC — confirms `min_spiffs` will fit (needs 4 MB) |
@@ -195,3 +196,18 @@ Things to know:
   keep matching the folder name.
 - First `setup` downloads ~1.5 GB (toolchains for xtensa + esptool + openocd). It
   is a one-time cost; `doctor` tells you if it is all there.
+
+## Dimmer flags
+
+`Dimmable Light for Arduino` is configured in its own `.cpp`, so a `#define` in the sketch
+never reaches it. `build` passes these as compiler flags (they reach the libraries too):
+
+| Flag | Why |
+|---|---|
+| `-DNETWORK_FREQ_FIXED_60HZ` | Brazilian mains is 60 Hz; the library defaults to 50 Hz, which shifts the firing angle for a given `pumppower` and cuts the TRIAC below ~45 |
+| `-DFILTER_INT_PERIOD` | The dimmer module sends a spurious zero-cross pulse ~530 µs after the real one, about once every 6 half-cycles (measured with `tools/dimmer-test`). Unfiltered, each one restarts the gate timing |
+
+Pass `-DNETWORK_FREQ_FIXED_50HZ` (or any `-DNETWORK_FREQ_*`) to replace the 60 Hz default.
+`tools/dimmer-test` gets `-DNETWORK_FREQ_RUNTIME -DMONITOR_FREQUENCY -DFILTER_INT_PERIOD`
+instead: it measures the mains frequency and reports it on serial. Built from the Arduino IDE
+the flags are missing, and `Discreet.ino` prints a compiler warning.

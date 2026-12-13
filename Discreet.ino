@@ -68,6 +68,14 @@ WebServer server(80);
 // Dimmer Pins
 #define syncPin        19   //19  // Zero-cross sync input       new 19
 #define thyristorPin   18   //18  // Thyristor (dimmer PWM output)
+// The dimmer library needs -DNETWORK_FREQ_FIXED_60HZ -DFILTER_INT_PERIOD as compiler flags
+// (a #define here does not reach its .cpp). tools/firmware/build.mjs adds them.
+#if !defined(NETWORK_FREQ_FIXED_60HZ) && !defined(NETWORK_FREQ_FIXED_50HZ) && !defined(NETWORK_FREQ_RUNTIME)
+#warning "Dimmer built for the library default, 50 Hz: build with tools/firmware/build.mjs (60 Hz)"
+#endif
+#ifndef FILTER_INT_PERIOD
+#warning "Dimmer built without FILTER_INT_PERIOD: spurious zero-cross pulses will upset pump control"
+#endif
 
 // Thermocouple bit-bang SPI (MAX6675). Adafruit's max6675 lib returns one good
 // sample then zeros on this board; a slow clock + SO pull-up + 220 ms conversion

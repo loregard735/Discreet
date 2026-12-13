@@ -235,7 +235,27 @@ function setup() {
 
 // ── commands ──────────────────────────────────────────────────────────────────
 
-function build({ verboseLogs = false, defines = [] } = {}) {
+// Dimmer library (Dimmable Light) settings. They live in its own .cpp, so a #define in the
+// sketch never reaches them: they go in as -D flags, which compiler.cpp.extra_flags passes to
+// the libraries too. Brazilian mains is 60 Hz (the library defaults to 50), and the bench
+// dimmer module sends a spurious Z-C pulse ~530 us after the real one about once every 6
+// half-cycles: FILTER_INT_PERIOD drops it instead of letting it restart the gate timing.
+// A -DNETWORK_FREQ_* on the command line replaces the frequency default.
+const DIMMER_DEFINES = {
+  [REPO]: ['-DNETWORK_FREQ_FIXED_60HZ', '-DFILTER_INT_PERIOD'],
+  [path.join(REPO, 'tools', 'dimmer-test')]: ['-DNETWORK_FREQ_RUNTIME', '-DMONITOR_FREQUENCY', '-DFILTER_INT_PERIOD'],
+};
+
+function withDimmerDefines(defines) {
+  const userFreq = defines.some((d) => d.startsWith('-DNETWORK_FREQ_'));
+  const defaults = (DIMMER_DEFINES[SKETCH] || []).filter(
+    (d) => !defines.includes(d) && !(userFreq && d.startsWith('-DNETWORK_FREQ_')),
+  );
+  return [...defaults, ...defines];
+}
+
+function build({ verboseLogs = false, defines: userDefines = [] } = {}) {
+  const defines = withDimmerDefines(userDefines);
   if (!fs.existsSync(CLI)) fail('toolchain missing — run: node tools/firmware/build.mjs setup');
   if (!hasPyserial()) fail(PYSERIAL_HINT);
   fs.mkdirSync(OUTPUT, { recursive: true });
