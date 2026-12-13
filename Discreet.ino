@@ -4,7 +4,6 @@
 #include <SPI.h>
 #include <dimmable_light.h>
 #include <Wire.h>
-#include "max6675.h"
 #include <PID_v1.h>
 #include <ArduinoOTA.h>
 #include <ArduinoJson.h>
@@ -70,10 +69,12 @@ WebServer server(80);
 #define syncPin        19   //19  // Zero-cross sync input       new 19
 #define thyristorPin   18   //18  // Thyristor (dimmer PWM output)
 
-// Thermocouple SPI (HSPI)
-#define thermoCS  22 //22 // old 18
-#define thermoCLK 23 //23  // old 19
-#define thermoDO  21 // 21 // old 21
+// Thermocouple bit-bang SPI (MAX6675). Adafruit's max6675 lib returns one good
+// sample then zeros on this board; a slow clock + SO pull-up + 220 ms conversion
+// wait is reliable (see tools/sensor-test).
+#define thermoCS  22
+#define thermoCLK 23
+#define thermoDO  21
 
 //Pressure sensor pin
 #define pressurepin 34
@@ -85,8 +86,46 @@ WebServer server(80);
 #define HX_DT   16
 #define HX_SCK  17
 
-// Initialize Thermo COMMENTED OUT UNTIL DEFINED
-MAX6675 thermocouple(thermoCLK, thermoCS, thermoDO);
+static void thermoPinsInit() {
+  pinMode(thermoCS, OUTPUT);
+  digitalWrite(thermoCS, HIGH);
+  pinMode(thermoCLK, OUTPUT);
+  digitalWrite(thermoCLK, LOW);
+  pinMode(thermoDO, INPUT_PULLUP);
+}
+
+static uint8_t thermoSpiBit() {
+  digitalWrite(thermoCLK, HIGH);
+  delayMicroseconds(10);
+  uint8_t b = digitalRead(thermoDO);
+  digitalWrite(thermoCLK, LOW);
+  delayMicroseconds(10);
+  return b;
+}
+
+// Blocking read: waits for the MAX6675 conversion window, then clocks 16 bits.
+static double readThermoCelsius() {
+  static unsigned long lastCsHigh = 0;
+  unsigned long now = millis();
+  unsigned long elapsed = lastCsHigh ? (now - lastCsHigh) : 0;
+  if (!lastCsHigh || elapsed < 250) {
+    delay(lastCsHigh ? (250 - elapsed) : 250);
+  }
+
+  digitalWrite(thermoCS, LOW);
+  delayMicroseconds(10);
+
+  uint16_t v = 0;
+  for (int i = 0; i < 16; i++) {
+    v = (uint16_t)((v << 1) | thermoSpiBit());
+  }
+
+  digitalWrite(thermoCS, HIGH);
+  lastCsHigh = millis();
+
+  if (v & 0x4) return NAN;  // open thermocouple
+  return (v >> 3) * 0.25;
+}
 
 // PID Setup
 double setpoint, input, output,setpointBoot;
@@ -104,7 +143,7 @@ double currentPressure = 0;
 
 // Timeing Intervals
 const int PRESS_INTERVAL = 50;  // X ms
-const int PID_INTERVAL = 250;  // X ms
+const int PID_INTERVAL = 300;  // >= MAX6675 conversion time (~220 ms)
 
 // Timer Variables
 unsigned long lastPIDTime = 0;
@@ -395,7 +434,16 @@ void handlePressure() {
   server.send(200, "text/plain", String(currentPressure, 2));
 }
 
+// BUZZER_MUTE silences the buzzer for bench debugging: every beep is logged to
+// serial instead. Build with -DBUZZER_MUTE=1.
+#ifndef BUZZER_MUTE
+#define BUZZER_MUTE 0
+#endif
+
 void beepBuzzer(int times, int beepDuration, int pauseDuration) {
+
+  Serial.printf("[beep] %d x %d ms%s\n", times, beepDuration, BUZZER_MUTE ? " (muted)" : "");
+  if (BUZZER_MUTE) return;
 
   for (int i = 0; i < times; i++) {
     digitalWrite(BUZZER_PIN, HIGH);  // Turn buzzer on
@@ -433,8 +481,8 @@ void runPID() {
   if ((PIDnow - lastPIDTime >= PID_INTERVAL)) { 
     lastPIDTime = PIDnow;
 
-    input = thermocouple.readCelsius();
-  
+    input = readThermoCelsius();
+
     if (isnan(input) || input < 0 || input > 160) {
       digitalWrite(SSR_PIN, LOW); // SSR Off
       if (!probeFault) {  // once per fault, not 4x a second
@@ -907,13 +955,19 @@ void setup() {
 
     //Dimmer Setup
   pinMode(SSR_PIN, OUTPUT);
-  pinMode(syncPin, INPUT);
+  // Pull-up must be set through the dimmer library: DimmableLight::begin() re-applies
+  // pinMode(syncPin, …) and would wipe a plain INPUT_PULLUP. Without it, an unplugged
+  // Z-C pin floats, reads LOW, and starts a phantom shot that also kills temp reads.
   DimmableLight::setSyncPin(syncPin);
+  DimmableLight::setSyncPullup(true);
   DimmableLight::begin();
+
+  // Thermocouple pins before the first PID read
+  thermoPinsInit();
 
   // PID setup
   myPID.SetTunings(Kp, Ki, Kd); // the PID object was built with the compiled-in defaults, before config.json was read
-  myPID.SetSampleTime(250); 
+  myPID.SetSampleTime(PID_INTERVAL);
   myPID.SetOutputLimits(0, 255);
   myPID.SetMode(AUTOMATIC);
   

@@ -14,7 +14,9 @@
 //   node tools/firmware/build.mjs debug      # how to attach a JTAG debugger (ESP-Prog)
 //   node tools/firmware/build.mjs doctor     # what is installed / what is missing
 //
-// Everything the toolchain downloads lives in .tools/firmware/ (gitignored). Point
+// Everything the toolchain downloads lives in .tools/firmware/ on Windows and in
+// .tools/firmware-<platform>/ elsewhere (gitignored): the ESP32 core ships host
+// binaries, so a dual-boot checkout needs one toolchain per OS. Point
 // DISCREET_FW_HOME somewhere else to keep it out of the repo.
 
 import { execFileSync } from 'node:child_process';
@@ -25,11 +27,26 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
-const HOME = process.env.DISCREET_FW_HOME || path.join(REPO, '.tools', 'firmware');
 const IS_WIN = process.platform === 'win32';
+// arduino-cli treats a tool as installed by its version folder alone, so a Windows
+// core sitting in the same data dir would be "already installed" on Linux and fail
+// at compile time. Windows keeps the original folder; other hosts get their own.
+const HOME =
+  process.env.DISCREET_FW_HOME ||
+  path.join(REPO, '.tools', IS_WIN ? 'firmware' : `firmware-${process.platform}`);
 const CLI = path.join(HOME, 'bin', IS_WIN ? 'arduino-cli.exe' : 'arduino-cli');
 const CONFIG = path.join(HOME, 'arduino-cli.yaml');
-const OUTPUT = path.join(REPO, '.build', 'esp32');
+// Default sketch is the repo root (Discreet.ino). Override with DISCREET_SKETCH=tools/sd-test
+// to build a side sketch without touching the main firmware.
+const SKETCH = process.env.DISCREET_SKETCH
+  ? path.resolve(REPO, process.env.DISCREET_SKETCH)
+  : REPO;
+const SKETCH_NAME = path.basename(SKETCH);
+const OUTPUT = path.join(
+  REPO,
+  '.build',
+  SKETCH === REPO ? 'esp32' : SKETCH_NAME,
+);
 
 // Core version is pinned: the sketch was written against the 2.x API and
 // ArduinoJson 6 (StaticJsonDocument). Bump deliberately, not accidentally.
@@ -106,7 +123,8 @@ function cliJson(args) {
 
 const arduinoCliDownload = () => {
   const arch = IS_WIN ? 'Windows_64bit' : process.platform === 'darwin' ? 'macOS_64bit' : 'Linux_64bit';
-  return `https://downloads.arduino.cc/arduino-cli/arduino-cli_${CLI_VERSION}_${arch}.zip`;
+  // Windows builds ship as .zip, Linux and macOS as .tar.gz.
+  return `https://downloads.arduino.cc/arduino-cli/arduino-cli_${CLI_VERSION}_${arch}.${IS_WIN ? 'zip' : 'tar.gz'}`;
 };
 
 // ── setup ─────────────────────────────────────────────────────────────────────
@@ -144,7 +162,7 @@ function ensureCli() {
     log('arduino-cli not found, downloading…');
   }
   fs.mkdirSync(path.join(HOME, 'bin'), { recursive: true });
-  const zip = path.join(HOME, 'arduino-cli.zip');
+  const zip = path.join(HOME, IS_WIN ? 'arduino-cli.zip' : 'arduino-cli.tar.gz');
   run(IS_WIN ? 'curl.exe' : 'curl', ['-fsSL', '-o', zip, arduinoCliDownload()]);
   if (IS_WIN) {
     run('powershell', [
@@ -153,7 +171,7 @@ function ensureCli() {
       `Expand-Archive -Path '${zip}' -DestinationPath '${path.join(HOME, 'bin')}' -Force`,
     ]);
   } else {
-    run('unzip', ['-o', '-q', zip, '-d', path.join(HOME, 'bin')]);
+    run('tar', ['-xzf', zip, '-C', path.join(HOME, 'bin')]);
   }
   fs.rmSync(zip, { force: true });
   log(`arduino-cli: ${cliOut(['version']).trim()}`);
@@ -172,6 +190,20 @@ function installedLibs() {
     (out?.installed_libraries ?? []).map((l) => [String(l.library.name).toLowerCase(), l.library.version]),
   );
 }
+
+// On Linux and macOS core 2.0.x runs esptool.py with the system python3 (Windows
+// gets a bundled .exe), so the image step and every upload need pyserial there.
+function hasPyserial() {
+  if (IS_WIN) return true;
+  try {
+    execFileSync('python3', ['-c', 'import serial'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const PYSERIAL_HINT =
+  'python3 has no pyserial: sudo pacman -S python-pyserial (Arch) / sudo apt install python3-serial (Debian)';
 
 function setup() {
   ensureConfig(); // first: cliOut() passes --config-file
@@ -197,6 +229,7 @@ function setup() {
     cli(['lib', 'install', lib]);
   }
 
+  if (!hasPyserial()) log(`WARNING: ${PYSERIAL_HINT}`);
   log('environment ready.');
 }
 
@@ -204,6 +237,7 @@ function setup() {
 
 function build({ verboseLogs = false, defines = [] } = {}) {
   if (!fs.existsSync(CLI)) fail('toolchain missing — run: node tools/firmware/build.mjs setup');
+  if (!hasPyserial()) fail(PYSERIAL_HINT);
   fs.mkdirSync(OUTPUT, { recursive: true });
 
   // The core's own log level is a board option. Overriding build.extra_flags instead
@@ -213,9 +247,9 @@ function build({ verboseLogs = false, defines = [] } = {}) {
   // -DNAME[=value] on the command line goes to the sketch's compiler flags, through the
   // hook the core leaves empty for this (compiler.cpp.extra_flags).
   if (defines.length) args.push('--build-property', `compiler.cpp.extra_flags=${defines.join(' ')}`);
-  args.push(REPO);
+  args.push(SKETCH);
 
-  log(`compiling Discreet.ino for ${target}${defines.length ? ` with ${defines.join(' ')}` : ''}…`);
+  log(`compiling ${SKETCH_NAME}.ino for ${target}${defines.length ? ` with ${defines.join(' ')}` : ''}…`);
   let out = '';
   try {
     // stdout is captured for the size report, stderr (warnings) goes straight through.
@@ -270,10 +304,10 @@ function boardPort() {
 
 function upload() {
   const port = boardPort();
-  if (!fs.existsSync(path.join(OUTPUT, 'Discreet.ino.bin'))) fail('no build yet — run build first');
+  if (!fs.existsSync(path.join(OUTPUT, `${SKETCH_NAME}.ino.bin`))) fail('no build yet — run build first');
   log(`flashing ${OUTPUT} over ${port}…`);
   // --input-dir: flash exactly what `build` produced, not whatever the cache holds.
-  cli(['upload', '--fqbn', FQBN, '--port', port, '--input-dir', OUTPUT, REPO]);
+  cli(['upload', '--fqbn', FQBN, '--port', port, '--input-dir', OUTPUT, SKETCH]);
 }
 
 // arduino-cli monitor asserts DTR/RTS when it opens the port, and on DevKit clones
@@ -325,8 +359,7 @@ function ports() {
 
 function info({ wait = false } = {}) {
   const port = boardPort();
-  const esptool = findTool('esptool') ?? findTool('esptool.py'); // .py on Linux/macOS
-  if (!esptool) fail('esptool not found in the installed toolchain — run setup');
+  const esptool = esptoolCmd();
   log(`probing ${port}…`);
   const args = ['--port', port];
   if (wait) {
@@ -338,8 +371,9 @@ function info({ wait = false } = {}) {
   }
   args.push('flash_id');
   try {
-    run(esptool, args, { stdio: 'inherit' });
-  } catch {
+    run(esptool.cmd, [...esptool.args, ...args], { stdio: 'inherit' });
+  } catch (err) {
+    if (err.code) fail(`could not start esptool: ${err.message}`);
     fail(
       `could not talk to the board on ${port}.
   - data USB cable? (charge-only cables enumerate nothing)
@@ -354,11 +388,11 @@ function info({ wait = false } = {}) {
 // --no-reset and flash a board that is already sitting in download mode.
 function flashRaw({ noReset = false, wait = false } = {}) {
   const port = boardPort();
-  const esptool = findTool('esptool') ?? findTool('esptool.py'); // .py on Linux/macOS
+  const esptool = esptoolCmd();
   const bootApp0 = findTool('boot_app0.bin');
-  const app = path.join(OUTPUT, 'Discreet.ino.bin');
-  const bootloader = path.join(OUTPUT, 'Discreet.ino.bootloader.bin');
-  const partitions = path.join(OUTPUT, 'Discreet.ino.partitions.bin');
+  const app = path.join(OUTPUT, `${SKETCH_NAME}.ino.bin`);
+  const bootloader = path.join(OUTPUT, `${SKETCH_NAME}.ino.bootloader.bin`);
+  const partitions = path.join(OUTPUT, `${SKETCH_NAME}.ino.partitions.bin`);
 
   for (const [label, file] of Object.entries({ app, bootloader, partitions, boot_app0: bootApp0 })) {
     if (!file || !fs.existsSync(file)) fail(`missing ${label} — run build first (and setup)`);
@@ -368,8 +402,9 @@ function flashRaw({ noReset = false, wait = false } = {}) {
   log(`raw esptool flash on ${port} (before=${noReset || wait ? 'no_reset' : 'default_reset'})`);
   try {
     run(
-      esptool,
+      esptool.cmd,
       [
+        ...esptool.args,
         '--port', port,
         // 460800 corrupted mid-upload on the DevKit clone used for testing
         // ("Invalid head of packet"); 115200 takes ~70 s and never failed.
@@ -385,7 +420,8 @@ function flashRaw({ noReset = false, wait = false } = {}) {
       ],
       { stdio: 'inherit' },
     );
-  } catch {
+  } catch (err) {
+    if (err.code) fail(`could not start esptool: ${err.message}`);
     fail(
       `esptool could not flash ${port}.
   - if it said "Wrong boot mode detected", the board is not in download mode:
@@ -398,7 +434,7 @@ function flashRaw({ noReset = false, wait = false } = {}) {
 function decode() {
   // Panics print addresses like "PC: 0x400d1234". Decode them with the toolchain's
   // addr2line, against the ELF from the last build.
-  const elf = path.join(OUTPUT, 'Discreet.ino.elf');
+  const elf = path.join(OUTPUT, `${SKETCH_NAME}.ino.elf`);
   if (!fs.existsSync(elf)) fail('no build yet — run build first');
   const addr2line = findTool('xtensa-esp32-elf-addr2line');
   if (!addr2line) fail('addr2line not found in the installed toolchain');
@@ -410,6 +446,16 @@ function decode() {
 
   const out = execFileSync(addr2line, ['-pfiaC', '-e', elf, ...addrs], { encoding: 'utf8' });
   console.log(out);
+}
+
+// Windows gets esptool.exe; Linux and macOS get esptool.py, which the core unpacks
+// without the exec bit (arduino-cli itself always runs it through python3).
+function esptoolCmd() {
+  const exe = findTool('esptool');
+  if (exe) return { cmd: exe, args: [] };
+  const py = findTool('esptool.py');
+  if (py) return { cmd: 'python3', args: [py] };
+  fail('esptool not found in the installed toolchain — run setup');
 }
 
 function findTool(name) {
@@ -453,7 +499,7 @@ Wiring for ESP-Prog -> ESP32 (12-pin header):
       -ex 'mon reset halt' \\
       -ex 'thb app_main' \\
       -ex 'c' \\
-      ${path.join(OUTPUT, 'Discreet.ino.elf')}
+      ${path.join(OUTPUT, `${SKETCH_NAME}.ino.elf`)}
 
 Without a probe, the practical debug loop is:
   node tools/firmware/build.mjs upload && node tools/firmware/build.mjs monitor
@@ -465,7 +511,11 @@ and, when the board panics, paste the backtrace:
 function doctor() {
   console.log(`home     ${HOME}`);
   console.log(`config   ${fs.existsSync(CONFIG) ? 'ok' : 'missing'}`);
-  console.log(`cli      ${fs.existsSync(CLI) ? cliOut(['version']).trim() : 'missing'}`);
+  if (!fs.existsSync(CLI)) {
+    console.log('cli      missing — run: node tools/firmware/build.mjs setup');
+    return;
+  }
+  console.log(`cli      ${cliOut(['version']).trim()}`);
   const core = installedCore();
   console.log(`core     ${core ? `esp32:esp32 ${core.installed_version}` : 'missing'}`);
   const libs = installedLibs();
@@ -474,6 +524,7 @@ function doctor() {
     const state = !current ? 'missing' : current === libVersion(lib) ? 'ok' : `${current} (want ${libVersion(lib)})`;
     console.log(`lib      ${libName(lib).padEnd(28)} ${state}`);
   }
+  if (!IS_WIN) console.log(`pyserial ${hasPyserial() ? 'ok' : `missing — ${PYSERIAL_HINT}`}`);
   console.log(`fqbn     ${FQBN}`);
   console.log(`output   ${OUTPUT}`);
   console.log(`node     ${process.version} on ${os.platform()} ${os.arch()}`);

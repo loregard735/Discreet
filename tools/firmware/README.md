@@ -1,8 +1,15 @@
 # ESP32 build environment
 
 Everything needed to compile (and later flash/debug) `Discreet.ino` without the
-Arduino IDE. Self-contained: the toolchain lives in `.tools/firmware/`
-(gitignored), the artifacts in `.build/esp32/`.
+Arduino IDE. Self-contained: the toolchain lives in `.tools/firmware/` on Windows
+and `.tools/firmware-linux/` (or `-darwin`) elsewhere, all gitignored; the artifacts
+in `.build/esp32/`. One folder per OS because the ESP32 core ships host binaries:
+on a dual-boot checkout each OS runs `setup` once.
+
+On Linux, serial access needs the `uucp` group (Arch, CachyOS) or `dialout`
+(Debian, Ubuntu): `sudo usermod -aG uucp $USER`, then log out and back in.
+Core 2.0.x also runs `esptool.py` with the system `python3` there, so it needs
+pyserial: `sudo pacman -S python-pyserial` (Arch) or `sudo apt install python3-serial`.
 
 ```bash
 node tools/firmware/build.mjs setup     # arduino-cli + ESP32 core + libraries (one time, ~1.5 GB)
@@ -14,7 +21,7 @@ node tools/firmware/build.mjs doctor    # what is installed
 
 | Command | What it does |
 |---|---|
-| `setup` | Downloads `arduino-cli`, the ESP32 core and the libraries into `.tools/firmware/` |
+| `setup` | Downloads `arduino-cli`, the ESP32 core and the libraries into the toolchain folder above |
 | `build` | Compiles the sketch for `esp32:esp32:esp32` (`min_spiffs` partitions), writes `.build/esp32/` |
 | `build -DSERIAL_DEBUG=1` | Same, with extra defines for the sketch (any `-DNAME[=value]`) |
 | `build --verbose-logs` | Same, with the board option `DebugLevel=verbose` (chatty core/Wi-Fi/BLE logs on serial) |
