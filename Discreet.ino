@@ -10,11 +10,14 @@
 #include <ESPmDNS.h>
 #include <NimBLEDevice.h>
 #include <HX711.h>
+#include "WebLog.h"
+#include "LogPage.h"
 
 // ===== BLE Scale Variables (KP2048B) =====
 static NimBLEUUID SCALE_SERVICE_UUID("0000FFB0-0000-1000-8000-00805F9B34FB");
 static NimBLEUUID SCALE_DATA_UUID("0000FFB2-0000-1000-8000-00805F9B34FB");
 static NimBLEUUID SCALE_WRITE_UUID("0000FFB1-0000-1000-8000-00805F9B34FB");
+
 
 NimBLEClient* scaleClient = nullptr;
 NimBLERemoteCharacteristic* scaleWriteChar = nullptr;
@@ -183,9 +186,13 @@ int offcount = 0;
 DimmableLight light(thyristorPin);
 
 // ===== Serial diagnostics =====
+// Everything goes through `Log` (WebLog.h): the UART as before, plus a RAM buffer
+// shown at http://discreet.local/log, so the assembled machine can be debugged
+// without a USB cable.
 // Always on: a one-off warning when the thermocouple goes invalid (the heater is
 // forced off and the UI only shows an odd temperature) and a [cfg] summary at boot.
-// SERIAL_DEBUG adds a status line every DBG_INTERVAL ms and the load cell trace.
+// The [dbg] status line every DBG_INTERVAL ms can be switched on from the /log page;
+// SERIAL_DEBUG starts with it on and adds the load cell trace.
 //   build with -DSERIAL_DEBUG=1 (and optionally -DDBG_INTERVAL=250)
 #ifndef SERIAL_DEBUG
 #define SERIAL_DEBUG 0
@@ -193,6 +200,9 @@ DimmableLight light(thyristorPin);
 #ifndef DBG_INTERVAL
 #define DBG_INTERVAL 1000
 #endif
+WebLog Log;
+uint32_t logBootId = 0;      // random per boot, lets the /log page notice a restart
+bool dbgStatusOn = SERIAL_DEBUG;
 bool probeFault = false;     // true while the thermocouple reading is rejected
 bool configLoaded = false;   // config.json was read from the SD card
 unsigned long lastDbgTime = 0;
@@ -328,7 +338,7 @@ void handleUpload() {
     String filename = "/" + upload.filename;
     uploadFile = SD.open(filename, FILE_WRITE);
     if (!uploadFile) {
-      Serial.println("Failed to open file for writing");
+      Log.println("Failed to open file for writing");
     }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (uploadFile) {
@@ -337,7 +347,7 @@ void handleUpload() {
   } else if (upload.status == UPLOAD_FILE_END) {
     if (uploadFile) {
       uploadFile.close();
-      Serial.println("Upload finished");
+      Log.println("Upload finished");
     }
   }
 }
@@ -450,7 +460,7 @@ void handlePressure() {
 
 void beepBuzzer(int times, int beepDuration, int pauseDuration) {
 
-  Serial.printf("[beep] %d x %d ms%s\n", times, beepDuration, BUZZER_MUTE ? " (muted)" : "");
+  Log.printf("[beep] %d x %d ms%s\n", times, beepDuration, BUZZER_MUTE ? " (muted)" : "");
   if (BUZZER_MUTE) return;
 
   for (int i = 0; i < times; i++) {
@@ -495,14 +505,14 @@ void runPID() {
       digitalWrite(SSR_PIN, LOW); // SSR Off
       if (!probeFault) {  // once per fault, not 4x a second
         probeFault = true;
-        Serial.printf("[warn] thermocouple invalid (%s) -> heater forced off\n",
+        Log.printf("[warn] thermocouple invalid (%s) -> heater forced off\n",
                       isnan(input) ? "no reading" : input < 0 ? "below 0 C" : "above 160 C");
       }
       return; // Exit function, SSR stays off
     }
     if (probeFault) {
       probeFault = false;
-      Serial.printf("[warn] thermocouple back: %.2f C\n", input);
+      Log.printf("[warn] thermocouple back: %.2f C\n", input);
     }
 
     myPID.Compute();
@@ -580,6 +590,22 @@ void SetPump() {
 
 }
 
+// /logData?from=N -> log text written since N. The headers carry what the page needs
+// to ask for the next chunk and to notice a reboot or a buffer overrun.
+void handleLogData() {
+  uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  uint32_t dropped = 0;
+  String text;
+  uint32_t next = Log.readSince(from, text, dropped);
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("X-Log-Next", String(next));
+  server.sendHeader("X-Log-Boot", String(logBootId));
+  server.sendHeader("X-Log-Dropped", String(dropped));
+  server.sendHeader("X-Log-Status", dbgStatusOn ? "1" : "0");
+  server.sendHeader("X-Log-Uptime", String(millis() / 1000));
+  server.send(200, "text/plain", text);
+}
+
 void setupServerRoutes() {
 
   server.on("/upload", HTTP_POST, []() {
@@ -603,7 +629,7 @@ void setupServerRoutes() {
     File file = SD.open("/config.json", FILE_READ);
 
     if (!file) {
-      Serial.println("Failed to open config.json");
+      Log.println("Failed to open config.json");
       server.send(500, "text/plain", "Config not found");
       return;
     }
@@ -660,7 +686,7 @@ void setupServerRoutes() {
     steamSetpoint = newSteam + offset;
     PIDonly       = doc["PIDonly"] | PIDonly;
 
-    Serial.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
+    Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
 
     server.send(200, "text/plain", fixed ? "Saved (some values reset to defaults)" : "Saved");
 
@@ -674,6 +700,17 @@ void setupServerRoutes() {
   server.on("/pressure", handlePressure);
   server.on("/listFiles", HTTP_GET, handleListFiles);
   server.on("/delete", HTTP_GET, handleDelete);
+
+  server.on("/log", HTTP_GET, []() {
+    server.send_P(200, "text/html", LOG_PAGE);
+  });
+  server.on("/logData", HTTP_GET, handleLogData);
+  server.on("/logStatus", HTTP_GET, []() {
+    dbgStatusOn = server.arg("on") == "1";
+    Log.printf("[log] status line %s\n", dbgStatusOn ? "on" : "off");
+    server.send(200, "text/plain", dbgStatusOn ? "1" : "0");
+  });
+
   server.onNotFound(handleFileRequest);
 
 }
@@ -681,10 +718,10 @@ void setupServerRoutes() {
 void startSD(){
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS)) {
-    Serial.println("SD card initialization failed!");
+    Log.println("SD card initialization failed!");
     beepBuzzer(3,1000,200);
   } else {
-    Serial.println("SD card initialized.");
+    Log.println("SD card initialized.");
     beepBuzzer(1,100,100);
   }
 }
@@ -738,22 +775,22 @@ void startWiFi(){
   WiFi.begin(ssid.c_str(), password.c_str());
 
   unsigned long t0 = millis();
-  Serial.println("Connecting to WiFi");
+  Log.println("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
    delay(500);
-   Serial.print(".");
+   Log.print(".");
   }
 
   if (WiFi.status() != WL_CONNECTED) {
     beepBuzzer(5,1000,200);
-    Serial.println("FAILED connecting to WiFi");
+    Log.println("FAILED connecting to WiFi");
   } else {
     beepBuzzer(1,500,100);
-    Serial.println("WiFi Connected!");
+    Log.println("WiFi Connected!");
     WiFi.config(WiFi.localIP(), IPAddress(0,0,0,0), WiFi.subnetMask(), IPAddress(0,0,0,0));
-    Serial.println("IP:  " + WiFi.localIP().toString());
-    Serial.println("GW:  " + WiFi.gatewayIP().toString());
-    Serial.println("DNS: " + WiFi.dnsIP().toString());  
+    Log.println("IP:  " + WiFi.localIP().toString());
+    Log.println("GW:  " + WiFi.gatewayIP().toString());
+    Log.println("DNS: " + WiFi.dnsIP().toString());  
   }
 
 }
@@ -880,7 +917,7 @@ void loadCellTask(void* param) {
 #if SERIAL_DEBUG
     if (millis() - lastDebug >= 500) {
       lastDebug = millis();
-      Serial.printf("LoadCell: %.1f g  valid=%d\n", loadCellWeight, loadCellValid);
+      Log.printf("LoadCell: %.1f g  valid=%d\n", loadCellWeight, loadCellValid);
     }
 #endif
 
@@ -895,7 +932,7 @@ static float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
                       float def, float current, bool &fixed) {
   float v = doc[key].is<float>() ? doc[key].as<float>() : current;
   if (isnan(v) || v < lo || v > hi) {
-    Serial.printf("Config: %s=%.2f out of range (%.0f-%.0f), using %.2f\n", key, v, lo, hi, def);
+    Log.printf("Config: %s=%.2f out of range (%.0f-%.0f), using %.2f\n", key, v, lo, hi, def);
     v = def;
     fixed = true;
   }
@@ -906,31 +943,46 @@ static float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
 // What the firmware is actually running with, read back from the live objects
 // rather than from config.json.
 void printConfig() {
-  Serial.printf("[cfg] config.json %s\n", configLoaded ? "loaded" : "NOT loaded, using built-in defaults");
-  Serial.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d\n",
+  Log.printf("[cfg] config.json %s\n", configLoaded ? "loaded" : "NOT loaded, using built-in defaults");
+  Log.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d\n",
                 setpoint - offset, setpoint, offset, steamSetpoint - offset, PIDonly);
-  Serial.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
+  Log.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
                 myPID.GetKp(), myPID.GetKi(), myPID.GetKd(), Kp, Ki, Kd);
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
-    Serial.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
+    Log.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
   }
-  Serial.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
+  Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
 }
 
-#if SERIAL_DEBUG
 void debugStatus() {
+  if (!dbgStatusOn) return;
   unsigned long now = millis();
   if (now - lastDbgTime < DBG_INTERVAL) return;
   lastDbgTime = now;
-  Serial.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
+  Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
                 input, setpoint, output, probeFault ? " PROBE FAULT" : "",
                 currentPressure, PressureTarget, pumppower,
                 acDetected, elapsedTime / 1000.0,
                 weightSource == 2 ? loadCellWeight : scaleWeight, weightSource,
                 ESP.getFreeHeap());
 }
-#endif
+
+static const char *resetReasonText(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:  return "power on / EN button";
+    case ESP_RST_EXT:      return "reset pin";
+    case ESP_RST_SW:       return "software (OTA / restart)";
+    case ESP_RST_PANIC:    return "PANIC (crash)";
+    case ESP_RST_INT_WDT:  return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT:      return "watchdog";
+    case ESP_RST_DEEPSLEEP:return "deep sleep";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (supply dipped)";
+    case ESP_RST_SDIO:     return "SDIO";
+    default:               return "unknown";
+  }
+}
 
 void setup() {
   digitalWrite(RELAY_PIN, !RELAY_ON);
@@ -938,6 +990,8 @@ void setup() {
 
   Serial.begin(115200);
   delay(2000);
+  logBootId = esp_random();
+  Log.printf("--- boot, reset reason: %s ---\n", resetReasonText(esp_reset_reason()));
 
   pinMode(BUZZER_PIN, OUTPUT);
   
@@ -959,7 +1013,7 @@ void setup() {
 
   // === Start Server ===
   server.begin();
-  Serial.println("HTTP server started.");
+  Log.println("HTTP server started.");
 
     //Dimmer Setup
   pinMode(SSR_PIN, OUTPUT);
@@ -980,7 +1034,7 @@ void setup() {
   myPID.SetMode(AUTOMATIC);
   
   if (MDNS.begin("discreet")) {
-    Serial.println("mDNS started - access at http://discreet.local");
+    Log.println("mDNS started - access at http://discreet.local");
   }
   
   // BLE scale START
@@ -1013,9 +1067,7 @@ void loop() {
   GetPressure();
   runPID();
   steam();
-#if SERIAL_DEBUG
   debugStatus();
-#endif
 
   // AC detection
   if (digitalRead(syncPin) == LOW && !acDetected && !PIDonly) {
@@ -1054,10 +1106,10 @@ void loop() {
         } else if (elapsedTime >= SCALE_SETTLE_MS) {
           if (fabsf(w) > SCALE_ZERO_TOL) {
             scaleFailed = true;
-            Serial.printf("Scale zero check FAILED: %.1f g at %lu ms\n", w, elapsedTime);
+            Log.printf("Scale zero check FAILED: %.1f g at %lu ms\n", w, elapsedTime);
           } else if (elapsedTime >= SCALE_SETTLE_MS + SCALE_CHECK_MS) {
             scaleChecked = true;
-            Serial.println("Scale zero check passed");
+            Log.println("Scale zero check passed");
           }
         }
       }
