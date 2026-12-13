@@ -902,6 +902,15 @@ void startWiFi(){
 
 bool wifiUp = false;
 
+void startMDNS() {
+  if (MDNS.begin("discreet")) {
+    MDNS.addService("http", "tcp", 80);
+    Log.println("mDNS started - access at http://discreet.local");
+  } else {
+    Log.println("mDNS FAILED to start");
+  }
+}
+
 void wifiOnConnected() {
   wifiUp = true;
   WiFi.config(WiFi.localIP(), IPAddress(0,0,0,0), WiFi.subnetMask(), IPAddress(0,0,0,0));
@@ -918,6 +927,10 @@ void wifiKeepAlive() {
     if (!wifiUp) {
       Log.println("WiFi reconnected");
       wifiOnConnected();
+      // After a reconnect the mDNS responder still answers direct queries but no
+      // longer the multicast ones, so discreet.local stops resolving: restart it.
+      MDNS.end();
+      startMDNS();
     }
     return;
   }
@@ -1347,9 +1360,7 @@ void setup() {
   myPID.SetOutputLimits(0, 255);
   myPID.SetMode(AUTOMATIC);
   
-  if (MDNS.begin("discreet")) {
-    Log.println("mDNS started - access at http://discreet.local");
-  }
+  startMDNS();
   
   // BLE scale START
   NimBLEDevice::init("");
