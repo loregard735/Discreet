@@ -365,16 +365,34 @@ void handleUpload() {
   }
 }
 
+// Recipe changed from the web page: saved to config.json a few seconds after the
+// last change (see saveRecipeIfChanged), so it is the default at the next boot.
+bool recipeDirty = false;
+unsigned long recipeChangedAt = 0;
+
 void handleAdjust() {
   String var = server.arg("var");
   int val = server.arg("val").toInt();
+  // abs=1: val is the new value (typed in the page) instead of a step
+  bool absSet = server.arg("abs") == "1";
+  float fval = server.arg("val").toFloat();
+  auto next = [&](double cur) { return absSet ? (double)fval : cur + val; };
+  auto nextInt = [&](int cur) { return absSet ? (int)lroundf(fval) : cur + val; };
+
+  bool recipe = var == "preinftime" || var == "bloomtime" || var == "setpoint" ||
+                var == "pressuresetpoint" || var == "targetweight" || var == "weightoffset" ||
+                var == "prepressure";
+  if (recipe) {
+    recipeDirty = true;
+    recipeChangedAt = millis();
+  }
 
   if (var == "preinftime") {
-    preinftime = constrain(preinftime + val, 0, 20);
+    preinftime = constrain(nextInt(preinftime), 0, 20);
     pumppower = basePumpPowerForSetpoint(PrePressureSetpoint);
   }  
   else if (var == "bloomtime") {
-    bloomtime = constrain(bloomtime + val, 0, 20);
+    bloomtime = constrain(nextInt(bloomtime), 0, 20);
   }
   else if (var == "Pause") {
     light.setBrightness(0);
@@ -383,7 +401,7 @@ void handleAdjust() {
     light.setBrightness(pumppower);
   }
   else if (var == "setpoint") {
-    setpoint = constrain(setpoint + val, 10 + offset, 96 + offset);
+    setpoint = constrain(absSet ? (double)lroundf(fval) + offset : setpoint + val, 10 + offset, 96 + offset);
     setpointBoot = setpoint;
   }
   else if (var == "steam") {
@@ -393,23 +411,62 @@ void handleAdjust() {
     setpoint = setpointBoot;
   }
   else if (var == "pressuresetpoint") {
-    pressuresetpoint = constrain(pressuresetpoint + val, 3, 13);
+    pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);
     pumppower = basePumpPowerForSetpoint(pressuresetpoint);
   }
   else if (var == "targetweight") {
-    targetWeight = constrain(targetWeight + val, 0, 100);
+    targetWeight = constrain(next(targetWeight), 0, 100);
   }
   else if (var == "weightoffset") {
-    weightOffset = constrain(weightOffset + val, 0, 20);
+    weightOffset = constrain(next(weightOffset), 0, 20);
   }
   else if (var == "prepressure") {
-    PrePressureSetpoint = constrain(PrePressureSetpoint + val, 1, 9);
+    PrePressureSetpoint = constrain(nextInt(PrePressureSetpoint), 1, 9);
   }
   else if (var == "tare") {
       tareRequested = true;
       loadCellTareRequested = true;
   }
   server.send(200, "text/plain", "OK");
+}
+
+// The recipe keys of config.json (setpoint is the brew one, even in steam mode).
+void putRecipe(JsonDocument &doc) {
+  doc["setpoint"]     = setpointBoot - offset;
+  doc["targetWeight"] = targetWeight;
+  doc["weightOffset"] = weightOffset;
+  doc["pressure"]     = pressuresetpoint;
+  doc["preinfusion"]  = preinftime;
+  doc["prePressure"]  = PrePressureSetpoint;
+  doc["bloom"]        = bloomtime;
+}
+
+// Rewrites config.json with the current recipe, keeping everything else in it
+// (Wi-Fi, PID, offsets). Written to a temporary file first, so a failed write
+// cannot lose the Wi-Fi password. Never during a shot.
+void saveRecipeIfChanged() {
+  if (!recipeDirty || acDetected || millis() - recipeChangedAt < 3000) return;
+  recipeDirty = false;
+
+  StaticJsonDocument<1024> doc;
+  File in = SD.open("/config.json", FILE_READ);
+  if (!in) { Log.println("[cfg] recipe not saved: no config.json"); return; }
+  DeserializationError err = deserializeJson(doc, in);
+  in.close();
+  if (err) { Log.printf("[cfg] recipe not saved: config.json unreadable (%s)\n", err.c_str()); return; }
+
+  putRecipe(doc);
+  File out = SD.open("/config.tmp", FILE_WRITE);
+  if (!out) { Log.println("[cfg] recipe not saved: cannot write"); return; }
+  bool ok = serializeJsonPretty(doc, out) > 0;
+  out.close();
+  if (!ok || !SD.remove("/config.json") || !SD.rename("/config.tmp", "/config.json")) {
+    Log.println("[cfg] recipe not saved: write failed");
+    return;
+  }
+  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g)\n",
+             setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
+             targetWeight, weightOffset);
 }
 
 void handleTemp() {
@@ -660,7 +717,7 @@ void setupServerRoutes() {
 
   server.on("/saveConfig", HTTP_POST, []() {
 
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<1024> doc;
 
     if (deserializeJson(doc, server.arg("plain"))) {
       server.send(400, "text/plain", "Invalid JSON");
@@ -677,6 +734,12 @@ void setupServerRoutes() {
     float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
     float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
     float newSteam   = cfgValue(doc, "steamSetpoint", 120, 150, 135, steamSetpoint - offset, fixed);
+
+    // The config page does not send the recipe from the brew screen: keep it
+    if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
+    if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
+    if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
+    if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
 
     // Remove old config
     SD.remove("/config.json");
@@ -701,6 +764,7 @@ void setupServerRoutes() {
     targetWeight  = newTarget;
     weightOffset  = newWOffset;
     setpoint      = newSet + offset;
+    setpointBoot  = setpoint;   // otherwise leaving steam mode went back to the old one
     steamSetpoint = newSteam + offset;
     PIDonly       = doc["PIDonly"] | PIDonly;
 
@@ -771,7 +835,7 @@ void loadSDConfig() {
   // Read config
   File configFile = SD.open("/config.json");
   if (configFile) {
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<1024> doc;
     deserializeJson(doc, configFile);
     configFile.close();
     
@@ -787,6 +851,11 @@ void loadSDConfig() {
     weightOffset = doc["weightOffset"] | weightOffset; 
     steamSetpoint = doc["steamSetpoint"] | steamSetpoint;
     PIDonly = doc["PIDonly"] | PIDonly;
+    // Recipe saved from the brew screen (saveRecipeIfChanged)
+    pressuresetpoint    = constrain((int)(doc["pressure"]    | pressuresetpoint), 3, 13);
+    preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
+    PrePressureSetpoint = constrain((int)(doc["prePressure"] | PrePressureSetpoint), 1, 9);
+    bloomtime           = constrain((int)(doc["bloom"]       | bloomtime), 0, 20);
 
     setpoint = setpoint + offset;
     setpointBoot = setpoint;
@@ -1319,6 +1388,7 @@ void loop() {
 
   wifiKeepAlive();
   if (!acDetected) shotRec.saveIfPending();   // SD write after the shot, never during it
+  saveRecipeIfChanged();
   ArduinoOTA.handle(); // Handle OTA updates
   server.handleClient();
   GetPressure();

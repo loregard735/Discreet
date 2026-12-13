@@ -82,13 +82,40 @@ function render(d) {
   $('brewBtn').classList.toggle('selected', !steam);
   $('steamBtn').classList.toggle('selected', steam);
 
-  // Recipe
-  $('setpoint').textContent = fmt(d.setpoint, 0);
-  $('pressuresetpoint').textContent = d.pressuresetpoint;
-  $('preinftime').textContent = d.preinftime;
-  $('prepressure').textContent = d.prepressure;
-  $('targetweight').textContent = fmt(target, 0);
-  $('bloomtime').textContent = d.bloomtime;
+  // Recipe (a field being typed in is left alone)
+  showField('setpoint', fmt(d.setpoint, 0));
+  $('setpoint').disabled = steam;   // in steam mode it shows the steam temperature
+  showField('pressuresetpoint', d.pressuresetpoint);
+  showField('preinftime', d.preinftime);
+  showField('prepressure', d.prepressure);
+  showField('targetweight', Number.isInteger(+target) ? fmt(target, 0) : fmt(target, 1));
+  showField('bloomtime', d.bloomtime);
+}
+
+function showField(id, value) {
+  const el = $(id);
+  if (document.activeElement !== el && !el.dataset.sent) el.value = value;
+}
+
+// ---- Typed recipe values -----------------------------------------------------
+// Sent on Enter or when the field loses focus; the machine clamps the value to its
+// range and saves the recipe for the next boot a few seconds later.
+for (const el of document.querySelectorAll('.row-input')) {
+  let before = '';
+  el.addEventListener('focus', () => { before = el.value; el.select(); });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') el.blur();
+    if (e.key === 'Escape') { el.value = before; el.blur(); }
+  });
+  el.addEventListener('change', () => {
+    const v = parseFloat(el.value.replace(',', '.'));
+    if (isNaN(v)) { el.value = before; return; }
+    // Keep showing the typed value until the next poll has the machine's
+    el.dataset.sent = '1';
+    fetch(`/adjust?var=${el.dataset.var}&val=${v}&abs=1`)
+      .catch((err) => console.error('Adjust failed', err))
+      .finally(() => setTimeout(() => delete el.dataset.sent, 400));
+  });
 }
 
 // ---- Chart (shotchart.js) ------------------------------------------------------

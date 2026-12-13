@@ -154,6 +154,14 @@ canvas { display: block; width: 100%; height: 220px; }
 .row:first-child { border-top: 0; }
 .row-label { font-size: 14px; }
 .row-value { font-size: 15px; font-weight: 600; min-width: 64px; text-align: right; margin-right: 4px; }
+.row-input {
+  width: 3.6em; padding: 6px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0;
+  background: transparent; color: inherit; font: inherit; text-align: right; -moz-appearance: textfield;
+}
+.row-input::-webkit-inner-spin-button, .row-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.row-input:hover:not(:disabled) { background: var(--surface-highest); }
+.row-input:focus { outline: none; background: var(--surface-highest); border-bottom-color: var(--primary); }
+.row-input:disabled { opacity: 1; }
 .step {
   width: 40px; height: 40px; border-radius: 50%;
   background: var(--surface-highest); font-size: 20px; line-height: 1;
