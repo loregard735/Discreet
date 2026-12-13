@@ -8,6 +8,8 @@
 //       "phases": [
 //         { "name": "Pre-infusao",
 //           "control": "pressure",                      // pressure|flow|power|pause|end
+//                                                       // (no need for "end": after the last
+//                                                       // phase the pump stops; the editor omits it)
 //           "curve": "flat",                            // flat|linear|ease|bell
 //           "axis": "time",                             // time|weight
 //           "from": null, "to": 2,                      // from null = what is measured

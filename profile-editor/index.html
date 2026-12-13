@@ -133,7 +133,7 @@ header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bo
 .addcond { font-size: 12px; font-weight: 700; color: #fff; background: rgba(255,255,255,.16); border-radius: 999px; padding: 3px 10px; }
 
 .insert { height: 4px; margin: 6px 0 -2px; border-radius: 2px; background: var(--primary); }
-.tail { margin-top: 10px; font-size: 12px; color: var(--on-surface-variant); padding-left: 6px; }
+.block.fixed-end { border-radius: 6px 12px 22px 22px; }   /* a cap: nothing goes below it */
 
 /* ── Palette ── */
 .pal { display: flex; flex-direction: column; gap: 8px; }
@@ -241,7 +241,7 @@ const CONTROLS = {
   flow:     { label: 'Fluxo',   unit: 'ml/s', max: 10, desc: 'segue um fluxo (balança)' },
   power:    { label: 'Potência', unit: '%',  max: 100, desc: 'bomba em potência fixa' },
   pause:    { label: 'Pausa',   desc: 'bomba desligada' },
-  end:      { label: 'Fim',     desc: 'para a bomba e abre a válvula' },
+  end:      { label: 'Fim',     desc: 'para a bomba e abre a válvula' },   // the fixed last block, not in the palette
 };
 const CURVES = { flat: 'constante', linear: 'linear', ease: 'suave', bell: 'sino' };
 const EXITS = {
@@ -272,20 +272,24 @@ const EXAMPLES = [
     phase('pressure', { name: '5.5 bar', to: 5.5, exits: [ex('phaseTime', 1)] }),
     phase('pressure', { name: '5 bar', to: 5, exits: [ex('phaseTime', 1)] }),
     phase('flow', { name: 'Fluxo', to: 2, limit: 9, exits: [ex('weight', 44)] }),
-    phase('end', { name: 'Fim' }),
   ] },
   { name: 'Shot 2', targetWeight: null, phases: [
     phase('pressure', { name: 'Sino', curve: 'bell', axis: 'weight', from: 2, to: 9, exits: [ex('weightPct', 100)] }),
-    phase('end', { name: 'Fim' }),
   ] },
   { name: 'Shot 3', targetWeight: null, phases: [
     phase('flow', { name: 'Fluxo 2', to: 2, limit: 6, exits: [ex('weightPct', 60)] }),
     phase('pressure', { name: 'Declínio', curve: 'linear', axis: 'weight', from: null, to: 3, exits: [ex('weightPct', 100)] }),
-    phase('end', { name: 'Fim' }),
   ] },
 ];
 
-let doc = load() || { version: 1, profiles: structuredClone(EXAMPLES) };
+// "Fim" is not a phase of the list: it is always there, after the last one (the
+// firmware stops the pump and fires the valve when the last phase is done). A file
+// with an explicit "end" phase is cut there: nothing after it would run anyway.
+const withoutEnd = (phases) => { const i = phases.findIndex((f) => f.control === 'end'); return i < 0 ? phases : phases.slice(0, i); };
+const normalize = (d) => { for (const p of d.profiles) p.phases = withoutEnd(p.phases || []); return d; };
+
+let doc = (() => { const d = load(); return d && Array.isArray(d.profiles) ? normalize(d) : null; })()
+  || { version: 1, profiles: structuredClone(EXAMPLES) };
 let cur = 0;
 let focusPhase = -1;   // where a tapped condition goes
 
@@ -361,7 +365,7 @@ function renderList() {
   list.replaceChildren(...doc.profiles.map((p, i) => h('button', {
     class: i === cur ? 'sel' : '', onclick: () => { cur = i; focusPhase = -1; renderAll(); },
   }, h('span', {}, p.name || '(sem nome)'),
-     hasProblems(p) ? h('span', { class: 'n bad', title: 'Tem erros' }, '!') : h('span', { class: 'n' }, p.phases.length + ' fases'))));
+     hasProblems(p) ? h('span', { class: 'n bad', title: 'Tem erros' }, '!') : h('span', { class: 'n' }, p.phases.length + (p.phases.length === 1 ? ' fase' : ' fases')))));
 }
 
 function renderHeader() {
@@ -373,9 +377,11 @@ function renderScript() {
   const p = P(), probs = problems(p), s = $('script');
   const hat = h('div', { class: 'block hat' }, 'Quando o shot começar',
     probs.profile.length ? h('div', { class: 'warn' }, probs.profile.join(' · ')) : null);
-  s.replaceChildren(hat, ...p.phases.map((f, i) => phaseBlock(f, i, probs.phase[i])),
-    h('div', { class: 'tail' }, p.phases.some((f) => f.control === 'end') ? ''
-      : 'Depois da última fase a bomba para. O peso alvo (menos o offset da tela) também encerra o shot a qualquer momento.'));
+  const end = h('div', { class: 'block end fixed-end' },
+    h('div', { class: 'line' }, h('span', { class: 'kind' }, 'Fim'),
+      h('span', { class: 'note' }, '· para a bomba e abre a válvula')),
+    h('div', { class: 'line note' }, 'Sempre no fim, depois da última fase. O peso alvo (menos o offset da tela) também encerra o shot antes, a qualquer momento.'));
+  s.replaceChildren(hat, ...p.phases.map((f, i) => phaseBlock(f, i, probs.phase[i])), end);
   const full = p.phases.length >= MAX_PHASES;
   $('palFull').hidden = !full;
   for (const el of $('palPhases').children) el.style.opacity = full ? .45 : 1;
@@ -418,10 +424,10 @@ function phaseBlock(f, i, errs) {
     b.append(h('div', { class: 'line' }, lbl, numInput(f.limit, (v) => (f.limit = v), { placeholder: '—' }), h('span', { class: 'u' }, lu),
       f.control === 'flow' ? h('span', { class: 'note' }, '· fluxo medido pela balança (g ≈ ml), com ~1 s de atraso') : null));
   } else {
-    b.append(h('div', { class: 'line note' }, c.desc + (f.control === 'end' ? ' (o shot termina aqui)' : '')));
+    b.append(h('div', { class: 'line note' }, c.desc));
   }
 
-  if (f.control !== 'end') b.append(untilSlot(f, i));
+  b.append(untilSlot(f, i));
   if (errs) b.append(h('div', { class: 'warn' }, errs.join(' ')));
   return b;
 }
@@ -449,7 +455,7 @@ function condChip(f, e, k) {
 }
 
 function renderPalette() {
-  $('palPhases').replaceChildren(...['pressure', 'flow', 'power', 'pause', 'end'].map((k) =>
+  $('palPhases').replaceChildren(...['pressure', 'flow', 'power', 'pause'].map((k) =>
     h('button', { class: 'pitem', style: `--c: var(--c-${k})`, 'data-drag': 'newphase', 'data-k': k },
       CONTROLS[k].label, h('small', {}, CONTROLS[k].desc))));
   $('palConds').replaceChildren(...Object.entries(EXITS).map(([k, x]) =>
@@ -475,7 +481,7 @@ function updateSend() {
 
 function addExit(i, type) {
   const f = P().phases[i];
-  if (!f || f.control === 'end') return toast('Escolha uma fase (não o Fim) para a condição', true);
+  if (!f) return toast('Crie uma fase antes de pôr uma condição', true);
   if (f.exits.length >= MAX_EXITS) return toast('Máximo de 4 condições por fase', true);
   f.exits.push(ex(type, EXITS[type].def));
   focusPhase = i;
@@ -552,11 +558,7 @@ document.addEventListener('pointercancel', () => {
   renderScript();
 });
 
-function lastOpenPhase() {
-  const ph = P().phases;
-  for (let i = ph.length - 1; i >= 0; i--) if (ph[i].control !== 'end') return i;
-  return -1;
-}
+const lastOpenPhase = () => P().phases.length - 1;
 function clearDragMarks() {
   document.querySelector('.insert')?.remove();
   for (const el of document.querySelectorAll('.over')) el.classList.remove('over');
@@ -582,7 +584,7 @@ function dragTarget(e, kind) {
   }
   if (kind === 'newphase' && P().phases.length >= MAX_PHASES) return {};
   const mark = h('div', { class: 'insert' });
-  (blocks.find((b) => +b.dataset.i === at) || script.querySelector('.tail')).before(mark);
+  (blocks.find((b) => +b.dataset.i === at) || script.querySelector('.fixed-end')).before(mark);
   return { insert: at };
 }
 
@@ -627,7 +629,7 @@ function exportDoc() {
 function importDoc(d) {
   if (!d || !Array.isArray(d.profiles)) throw new Error('não é um profiles.json');
   doc = { version: 1, profiles: d.profiles.map((p) => ({ name: String(p.name ?? ''), targetWeight: p.targetWeight ?? null,
-    phases: (p.phases || []).map((f) => ({ ...phase(f.control in CONTROLS ? f.control : 'pressure'), ...f, exits: f.exits || [] })) })) };
+    phases: withoutEnd(p.phases || []).map((f) => ({ ...phase(f.control in CONTROLS ? f.control : 'pressure'), ...f, exits: f.exits || [] })) })) };
   if (!doc.profiles.length) doc.profiles.push(structuredClone(EXAMPLES[0]));
   cur = 0; focusPhase = -1; save(); renderAll();
 }
