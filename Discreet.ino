@@ -22,6 +22,8 @@
 #include "WebLog.h"
 #include "LogPage.h"
 #include "ShotLog.h"
+#include "ProfileEngine.h"
+#include "ProfileStore.h"
 
 // ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
@@ -196,6 +198,25 @@ int bloomtime = 0;
 int offcount = 0;
 
 DimmableLight light(thyristorPin);
+
+// ===== Shot profiles (ProfileEngine.h, ProfileStore.h) =====
+// With a profile selected its phases replace pre-infusion / bloom / extraction; the
+// weight cut-off (target - weightOffset) still ends the shot. Empty name = classic recipe.
+prof::Profile activeProfile;
+bool profileOn = false;
+String profileWanted;          // from config.json, loaded once the SD card is up
+prof::Runner profileRunner;
+prof::PumpCtl profilePump;
+prof::FlowMeter profileFlow;
+unsigned long lastProfileTick = 0;
+
+// ===== Manual ("analog") pressure: manual.html =====
+// While on, the pressure of a shot is whatever the dial on manual.html says, moved
+// live during the shot; it replaces the recipe and any profile. The weight cut-off
+// still ends the shot. Not saved: every boot starts with it off.
+bool manualOn = false;
+float manualBar = 9;           // 0-9 bar; set from the recipe's pressure at boot
+const float MANUAL_MAX_BAR = 9;
 
 // ===== Serial diagnostics =====
 // Everything goes through `Log` (WebLog.h): the UART as before, plus a RAM buffer
@@ -439,6 +460,7 @@ void putRecipe(JsonDocument &doc) {
   doc["preinfusion"]  = preinftime;
   doc["prePressure"]  = PrePressureSetpoint;
   doc["bloom"]        = bloomtime;
+  doc["profile"]      = profileOn ? activeProfile.name : "";
 }
 
 // Rewrites config.json with the current recipe, keeping everything else in it
@@ -464,9 +486,9 @@ void saveRecipeIfChanged() {
     Log.println("[cfg] recipe not saved: write failed");
     return;
   }
-  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g)\n",
+  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g), profile '%s'\n",
              setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
-             targetWeight, weightOffset);
+             targetWeight, weightOffset, profileOn ? activeProfile.name : "");
 }
 
 void handleTemp() {
@@ -484,7 +506,7 @@ void handleTemp() {
 
 void handleGetValues() {
   
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   doc["setpoint"] = int(setpoint - offset);
   doc["preinftime"] = preinftime;
   doc["bloomtime"] = bloomtime;
@@ -513,6 +535,19 @@ void handleGetValues() {
   doc["targetweight"] = targetWeight;
   doc["weightoffset"] = weightOffset;
   doc["prepressure"] = PrePressureSetpoint;
+  doc["profile"] = profileOn ? activeProfile.name : "";
+  doc["manual"] = manualOn;
+  doc["manualBar"] = manualBar;
+  doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
+  doc["running"] = acDetected && !weightReached;
+  doc["pressureTarget"] = acDetected && (manualOn || profileOn) ? profilePump.pressureTarget() : (float)PressureTarget;
+  if (profileOn) {
+    doc["profileTarget"] = shotTarget();
+    doc["phases"] = activeProfile.nPhases;
+    int ph = acDetected ? profileRunner.phase() : -1;
+    doc["phase"] = ph;   // 0-based, -1 = no shot
+    if (ph >= 0 && ph < activeProfile.nPhases) doc["phaseName"] = activeProfile.phases[ph].name;
+  }
 
   // Use a buffer to generate the JSON, then send it
   String response;
@@ -678,6 +713,125 @@ void handleLogData() {
   server.send(200, "text/plain", text);
 }
 
+// ===== Shot profiles: web handlers =====
+void sendCors() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  // Chrome asks before a page from elsewhere talks to a private address
+  server.sendHeader("Access-Control-Allow-Private-Network", "true");
+}
+
+void handleCorsPreflight() {
+  sendCors();
+  server.send(204);
+}
+
+// Selects a profile by name ("" = classic recipe). Returns "" or the error.
+String selectProfile(const String &name) {
+  if (!name.length()) {
+    profileOn = false;
+    Log.println("[profile] classic recipe");
+    return "";
+  }
+  static prof::Profile p;
+  String err = profstore::load(name.c_str(), p);
+  if (err.length()) {
+    Log.printf("[profile] '%s' not loaded: %s\n", name.c_str(), err.c_str());
+    return err;
+  }
+  activeProfile = p;
+  profileOn = true;
+  Log.printf("[profile] '%s': %d phases, target %s\n", activeProfile.name, activeProfile.nPhases,
+             isnan(activeProfile.targetWeight) ? "from the brew screen" : String(activeProfile.targetWeight, 1).c_str());
+  return "";
+}
+
+// GET /profiles -> {"active":"Shot 1","names":["Shot 1",...],"error":""}
+void handleProfiles() {
+  sendCors();
+  String names, err;
+  int count = 0;
+  if (SD.exists(profstore::PATH)) err = profstore::check(profstore::PATH, names, count);
+  else names = "[]";
+  StaticJsonDocument<512> d;
+  d["active"] = profileOn ? activeProfile.name : "";
+  d["error"] = err;
+  String head;
+  serializeJson(d, head);
+  head.remove(head.length() - 1);   // drop the closing brace, add the raw names array
+  server.send(200, "application/json", head + ",\"names\":" + (err.length() ? "[]" : names) + "}");
+}
+
+void handleProfilesFile() {
+  sendCors();
+  File f = SD.open(profstore::PATH, FILE_READ);
+  if (!f) { server.send(200, "application/json", "{\"version\":1,\"profiles\":[]}"); return; }
+  server.streamFile(f, "application/json");
+  f.close();
+}
+
+// POST /saveProfiles, body = the whole profiles.json. Checked before it replaces the file.
+void handleSaveProfiles() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  const String &body = server.arg("plain");
+  if (body.length() < 10 || body.length() > 60000) { server.send(400, "text/plain", "Empty or too large"); return; }
+  File out = SD.open("/profiles.tmp", FILE_WRITE);
+  if (!out) { server.send(500, "text/plain", "Cannot write the SD card"); return; }
+  bool ok = out.print(body) == body.length();
+  out.close();
+  String names, err;
+  int count = 0;
+  if (ok) err = profstore::check("/profiles.tmp", names, count);
+  if (!ok || err.length()) {
+    SD.remove("/profiles.tmp");
+    server.send(400, "text/plain", ok ? err : "Write failed");
+    return;
+  }
+  SD.remove(profstore::PATH);
+  if (!SD.rename("/profiles.tmp", profstore::PATH)) { server.send(500, "text/plain", "Rename failed"); return; }
+  Log.printf("[profile] %d profiles saved\n", count);
+  // Reload the selected one: its phases may have changed, or it may be gone
+  if (profileOn) {
+    String name = activeProfile.name;
+    if (selectProfile(name).length()) { profileOn = false; recipeDirty = true; recipeChangedAt = millis(); }
+  }
+  server.send(200, "text/plain", String("Saved ") + count + " profiles");
+}
+
+// GET /selectProfile?name=... (empty = classic recipe)
+void handleSelectProfile() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  String err = selectProfile(server.arg("name"));
+  if (err.length()) { server.send(400, "text/plain", err); return; }
+  recipeDirty = true;            // remembered in config.json for the next boot
+  recipeChangedAt = millis();
+  server.send(200, "text/plain", "OK");
+}
+
+// GET /manual?on=1|0&bar=6.5 -> {"on":true,"bar":6.5}
+// `bar` moves the dial at any time, during a shot too; `on` only between shots.
+void handleManual() {
+  sendCors();
+  if (server.hasArg("on")) {
+    bool on = server.arg("on") == "1";
+    if (on != manualOn) {
+      if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+      manualOn = on;
+      Log.printf("[manual] %s\n", on ? "on" : "off");
+    }
+  }
+  if (server.hasArg("bar")) {
+    float b = server.arg("bar").toFloat();
+    if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
+  }
+  char out[48];
+  snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
+  server.send(200, "application/json", out);
+}
+
 void setupServerRoutes() {
 
   server.on("/upload", HTTP_POST, []() {
@@ -740,6 +894,7 @@ void setupServerRoutes() {
     if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
     if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
     if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
+    if (!doc.containsKey("profile"))     doc["profile"]     = profileOn ? activeProfile.name : "";
 
     // Remove old config
     SD.remove("/config.json");
@@ -773,6 +928,15 @@ void setupServerRoutes() {
     server.send(200, "text/plain", fixed ? "Saved (some values reset to defaults)" : "Saved");
 
   });
+
+  // Profiles. The editor is a page of its own (profile-editor/), not on the SD card,
+  // so these answer cross-origin requests.
+  server.on("/profiles", HTTP_GET, handleProfiles);
+  server.on("/profiles.json", HTTP_GET, handleProfilesFile);
+  server.on("/saveProfiles", HTTP_POST, handleSaveProfiles);
+  server.on("/saveProfiles", HTTP_OPTIONS, handleCorsPreflight);
+  server.on("/selectProfile", HTTP_GET, handleSelectProfile);
+  server.on("/manual", HTTP_GET, handleManual);
 
   server.on("/applyTheme", HTTP_GET, handleApplyTheme);
   server.on("/getCurrentTheme", HTTP_GET, getCurrentTheme);
@@ -856,6 +1020,7 @@ void loadSDConfig() {
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
     PrePressureSetpoint = constrain((int)(doc["prePressure"] | PrePressureSetpoint), 1, 9);
     bloomtime           = constrain((int)(doc["bloom"]       | bloomtime), 0, 20);
+    profileWanted       = (const char *)(doc["profile"] | "");
 
     setpoint = setpoint + offset;
     setpointBoot = setpoint;
@@ -1280,6 +1445,7 @@ void printConfig() {
   }
   Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
+  if (profileOn) Log.printf("[cfg] profile '%s' (%d phases) replaces the recipe above\n", activeProfile.name, activeProfile.nPhases);
 }
 
 void debugStatus() {
@@ -1287,12 +1453,13 @@ void debugStatus() {
   unsigned long now = millis();
   if (now - lastDbgTime < DBG_INTERVAL) return;
   lastDbgTime = now;
-  Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
+  Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%.1f bar pump %d | shot %d %.1fs | w %.1f g src %d",
                 input, setpoint, output, probeFault ? " PROBE FAULT" : "",
-                currentPressure, PressureTarget, pumppower,
+                currentPressure, (profileOn || manualOn) ? profilePump.pressureTarget() : (float)PressureTarget, pumppower,
                 acDetected, elapsedTime / 1000.0,
-                weightSource == 2 ? loadCellWeight : scaleWeight, weightSource,
-                ESP.getFreeHeap());
+                weightSource == 2 ? loadCellWeight : scaleWeight, weightSource);
+  if (profileOn && !manualOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
+  Log.printf(" | heap %u\n", ESP.getFreeHeap());
 }
 
 static const char *resetReasonText(esp_reset_reason_t r) {
@@ -1309,6 +1476,91 @@ static const char *resetReasonText(esp_reset_reason_t r) {
     case ESP_RST_SDIO:     return "SDIO";
     default:               return "unknown";
   }
+}
+
+// ===== Shot profiles: running one =====
+// Pump stop at the end of a shot (weight reached, or the profile's last phase):
+// the valve fires VALVE_DELAY_MS later, from loop().
+void stopPump() {
+  weightReached = true;
+  weightReachedTime = millis();
+  shotRec.pumpStopped(weightReachedTime - acDetectedTime);
+  pumppower = 0;
+  light.setBrightness(pumppower);
+}
+
+// The target weight of this shot: the profile's, or the brew screen's.
+double shotTarget() {
+  return profileOn && !manualOn && !isnan(activeProfile.targetWeight) ? activeProfile.targetWeight : targetWeight;
+}
+
+// What the profile sees. Weight (and so flow) only once the scale passed its zero check.
+prof::Sensors profileSensors() {
+  float w = NAN;
+  if (scaleChecked) {
+    if (weightSource == 1 && scaleConnected) w = scaleWeight;
+    else if (weightSource == 2 && loadCellValid) w = loadCellWeight;
+  }
+  unsigned long now = millis();
+  prof::Sensors s;
+  s.shotMs = now - acDetectedTime;
+  s.pressure = currentPressure;
+  s.weight = w;
+  s.flow = profileFlow.update(now, w);
+  s.temp = probeFault ? NAN : (float)(input - offset);
+  s.powerPct = prof::PumpCtl::dimmerToPower(pumppower);
+  return s;
+}
+
+void logPhase(uint32_t shotMs) {
+  int i = profileRunner.phase();
+  Log.printf("[profile] %.1f s: phase %d/%d '%s'\n", shotMs / 1000.0, i + 1, activeProfile.nPhases,
+             activeProfile.phases[i].name);
+  shotRec.phaseMark(shotMs, i);
+}
+
+void startProfileShot() {
+  profilePump.reset();
+  profileFlow.reset();
+  lastProfileTick = 0;
+  prof::Sensors s = profileSensors();
+  profileRunner.start(&activeProfile, shotTarget(), s);
+  logPhase(s.shotMs);
+}
+
+// Every PumpCtl::PERIOD_MS during a profile shot, until the pump stops.
+void runProfile() {
+  unsigned long now = millis();
+  if (now - lastProfileTick < prof::PumpCtl::PERIOD_MS) return;
+  lastProfileTick = now;
+  prof::Sensors s = profileSensors();
+  prof::Command c = profileRunner.update(s);
+  if (profileRunner.ended()) {
+    Log.printf("[profile] %.1f s: last phase done, pump off\n", s.shotMs / 1000.0);
+    stopPump();
+    return;
+  }
+  if (c.phaseChanged) logPhase(s.shotMs);
+  pumppower = profilePump.update(c, s);
+  light.setBrightness(pumppower);
+}
+
+// Manual pressure: the same pressure loop as a profile phase, its target the dial.
+void startManualShot() {
+  profilePump.reset();
+  profileFlow.reset();
+  lastProfileTick = 0;
+  Log.printf("[manual] shot starts at %.1f bar\n", manualBar);
+}
+
+void runManual() {
+  unsigned long now = millis();
+  if (now - lastProfileTick < prof::PumpCtl::PERIOD_MS) return;
+  lastProfileTick = now;
+  prof::Sensors s = profileSensors();
+  prof::Command c{prof::CTRL_PRESSURE, manualBar, NAN, 0, false};
+  pumppower = profilePump.update(c, s);
+  light.setBrightness(pumppower);
 }
 
 void setup() {
@@ -1329,6 +1581,8 @@ void setup() {
 
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();
+  if (profileWanted.length()) selectProfile(profileWanted);
+  manualBar = constrain((float)pressuresetpoint, 0.0f, MANUAL_MAX_BAR);
  
   // OTA Setup
   ArduinoOTA.setHostname("Discreet"); // Set a unique hostname
@@ -1425,8 +1679,13 @@ void loop() {
       weightSource = scaleConnected ? 1 : (loadCellValid ? 2 : 0);   // <-- add
       scaleChecked = false;
       scaleFailed  = false;
-      shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
-                     bloomtime, (float)targetWeight, (float)weightOffset});
+      ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
+                   bloomtime, (float)shotTarget(), (float)weightOffset};
+      if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
+      else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
+      shotRec.start(r);
+      if (manualOn) startManualShot();
+      else if (profileOn) startProfileShot();
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
@@ -1462,8 +1721,18 @@ void loop() {
         }
       }
 
+      // --- MANUAL: the dial on manual.html sets the pressure ---
+      if (manualOn) {
+        runManual();
+      }
+
+      // --- PROFILE: its phases instead of the classic recipe ---
+      else if (profileOn) {
+        runProfile();
+      }
+
       // --- PRE-INFUSION ---
-      if (preinftime > 0 && actime < preinftime) {
+      else if (preinftime > 0 && actime < preinftime) {
       if (currentPressure <= PrePressureSetpoint - 1) {
         pumppower = 255;
         light.setBrightness(pumppower); 
@@ -1503,12 +1772,9 @@ void loop() {
       }
     
       float activeWeight = (weightSource == 1) ? scaleWeight : loadCellWeight;
-            if (scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
-        weightReached = true;
-        weightReachedTime = millis();   // <-- add
-        shotRec.pumpStopped(weightReachedTime - acDetectedTime);
-        pumppower = 0;
-        light.setBrightness(pumppower);
+      if (!weightReached && scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) &&
+          elapsedTime > 1500 && activeWeight >= shotTarget() - weightOffset) {
+        stopPump();
       }
     
     }

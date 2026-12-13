@@ -5,6 +5,7 @@
 // so the shot itself never waits on the SD card. When the shot ends, finish() marks
 // it ready and loop() calls saveIfPending(), which writes, in one go:
 //   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255]
+//                      + with a profile: "profile" and "phaseMarks" [[t s, phase index], ...]
 //   /shots/index.csv   one summary line per shot, read by history.html
 // Shot ids keep counting across reboots (NVS). Shots shorter than MIN_SHOT_MS
 // (a group flush) are not saved.
@@ -25,6 +26,7 @@ struct ShotRecipe {
   int   bloom;         // s
   float targetWeight;  // g
   float weightOffset;  // g
+  char  profile[32];   // shot profile name, "" = classic recipe (pressure..bloom above)
 };
 
 class ShotRecorder {
@@ -32,12 +34,14 @@ public:
   static const uint32_t SAMPLE_MS = 250;
   static const uint16_t MAX_SAMPLES = 1200;   // 5 min at 4 Hz, ~24 KB
   static const uint32_t MIN_SHOT_MS = 5000;
+  static const uint8_t MAX_MARKS = 16;
 
   void start(const ShotRecipe &r) {
     recipe = r;
     count = 0;
     lastSample = 0;
     pumpStopMs = 0;
+    nMarks = 0;
     epoch = clockValid() ? time(nullptr) : 0;
     recording = true;
     pending = false;
@@ -49,6 +53,11 @@ public:
     if (count && t_ms - lastSample < SAMPLE_MS) return;
     lastSample = t_ms;
     samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255)};
+  }
+
+  // A profile phase started at t_ms
+  void phaseMark(uint32_t t_ms, int phase) {
+    if (recording && nMarks < MAX_MARKS) marks[nMarks++] = {t_ms, (uint8_t)phase};
   }
 
   void pumpStopped(uint32_t t_ms) { if (recording && !pumpStopMs) pumpStopMs = t_ms; }
@@ -102,6 +111,19 @@ public:
              peakP, recipe.brewTemp, recipe.pressure, recipe.preinfusion, recipe.prePressure,
              recipe.bloom, recipe.targetWeight, recipe.weightOffset);
     f.print(buf);
+    if (recipe.profile[0]) {
+      f.print("\"profile\":\"");
+      f.print(recipe.profile);   // ProfileStore keeps quotes and backslashes out of names
+      f.print("\",\"phaseMarks\":[");
+      for (uint8_t i = 0; i < nMarks; i++) {
+        f.print(i ? ",[" : "[");
+        f.print(marks[i].t_ms / 1000.0, 2);
+        f.print(',');
+        f.print(marks[i].phase);
+        f.print(']');
+      }
+      f.print("],");
+    }
     f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\"],\"samples\":[");
     for (uint16_t i = 0; i < count; i++) {
       const Sample &s = samples[i];
@@ -156,7 +178,14 @@ private:
     uint8_t pump;
   };
 
+  struct Mark {
+    uint32_t t_ms;
+    uint8_t phase;
+  };
+
   Sample samples[MAX_SAMPLES];
+  Mark marks[MAX_MARKS];
+  uint8_t nMarks = 0;
   uint16_t count = 0;
   uint32_t lastSample = 0, durationMs = 0, pumpStopMs = 0;
   time_t epoch = 0;

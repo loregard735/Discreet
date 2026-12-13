@@ -44,7 +44,7 @@ function trackFlow(w, now) {
 function render(d) {
   const ble = d.scaleBattery !== undefined;        // battery/name only come from the Bluetooth scale
   const w = d.scaleOn ? d.weight : null;
-  const target = d.targetweight;
+  const target = d.profile && d.profileTarget != null ? d.profileTarget : d.targetweight;
 
   $('weight').textContent = fmt(w, 1);
   $('target').textContent = fmt(target, 0);
@@ -54,7 +54,8 @@ function render(d) {
   const done = !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
   hero.classList.toggle('running', shot.running);
   hero.classList.toggle('done', done);
-  $('heroLabel').textContent = done ? 'NO ALVO' : 'PESO';
+  $('heroLabel').textContent = done ? 'NO ALVO'
+    : shot.running && d.phase >= 0 ? `FASE ${d.phase + 1}/${d.phases} · ${d.phaseName || ''}` : 'PESO';
 
   $('time').textContent = d.actime ?? 0;
   $('time').parentElement.classList.toggle('accent', shot.running);
@@ -90,7 +91,55 @@ function render(d) {
   showField('prepressure', d.prepressure);
   showField('targetweight', Number.isInteger(+target) ? fmt(target, 0) : fmt(target, 1));
   showField('bloomtime', d.bloomtime);
+  renderProfile(d);
 }
+
+// ---- Shot profile ------------------------------------------------------------
+// The profiles are made in the profile editor (a page of its own); here only the
+// one used for the next shot is picked. With a profile, the classic rows are hidden.
+let profileNames = null;
+
+async function loadProfiles() {
+  try {
+    const r = await (await fetch('/profiles', { cache: 'no-store' })).json();
+    profileNames = r.names || [];
+    const sel = $('profileSelect');
+    sel.length = 1;
+    for (const n of profileNames) sel.add(new Option(n, n));
+    sel.value = r.active || '';
+    if (r.error) console.warn('profiles.json:', r.error);
+  } catch (err) {
+    console.error('Profiles failed', err);
+  }
+}
+
+function renderProfile(d) {
+  const sel = $('profileSelect');
+  const name = d.profile || '';
+  // A profile saved in the editor after this page loaded: fetch the list again
+  if (profileNames && name && !profileNames.includes(name)) { profileNames = null; loadProfiles(); }
+  if (document.activeElement !== sel && !sel.dataset.sent) sel.value = name;
+  sel.disabled = shot.running;
+  for (const r of document.querySelectorAll('.row.classic')) r.hidden = !!name;
+  $('profileInfo').hidden = !name;
+  if (name) {
+    $('profileInfoText').textContent = `${d.phases} fases · alvo ${fmt(d.profileTarget, 0)} g`
+      + (d.profileTarget !== d.targetweight ? ' (do profile)' : '');
+  }
+}
+
+$('profileSelect').addEventListener('change', async (e) => {
+  const sel = e.target;
+  sel.dataset.sent = '1';
+  try {
+    const r = await fetch('/selectProfile?name=' + encodeURIComponent(sel.value));
+    if (!r.ok) alert('Não deu para usar este profile: ' + (await r.text()));
+  } catch (err) {
+    console.error('Select failed', err);
+  } finally {
+    setTimeout(() => delete sel.dataset.sent, 400);
+  }
+});
 
 function showField(id, value) {
   const el = $(id);
@@ -132,7 +181,7 @@ async function poll() {
     trackShot(d, now);
     if (d.scaleOn) trackFlow(d.weight, now);
     if (shot.running && d.scaleOn) shot.samples.push({ t: now - shot.start, g: d.weight, f: flow });
-    lastTarget = d.targetweight;
+    lastTarget = d.profile && d.profileTarget != null ? d.profileTarget : d.targetweight;
     render(d);
     drawChart(lastTarget);
   } catch (err) {
@@ -151,4 +200,5 @@ fetch('/setTime?epoch=' + Math.floor(Date.now() / 1000)).catch(() => {});
 
 window.addEventListener('resize', () => drawChart(lastTarget));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart(lastTarget));
+loadProfiles();
 poll();

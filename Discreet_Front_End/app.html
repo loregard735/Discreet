@@ -71,18 +71,31 @@
     </section>
 
     <section class="card">
+      <h2>Profile</h2>
+      <div class="rows">
+        <div class="row row-select">
+          <select id="profileSelect" aria-label="Profile do shot">
+            <option value="">Receita clássica</option>
+          </select>
+        </div>
+        <div class="row row-ro" id="profileInfo" hidden><span class="row-label" id="profileInfoText"></span><span></span></div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Receita</h2>
       <div class="rows">
         <div class="row"><span class="row-label">Temperatura</span><span class="row-value"><input class="row-input" id="setpoint" data-var="setpoint" type="number" inputmode="numeric" step="1" min="10" max="96" enterkeyhint="done"> °C</span><button class="step" onclick="adjust('setpoint', -1)" aria-label="Diminuir temperatura">−</button><button class="step" onclick="adjust('setpoint', 1)" aria-label="Aumentar temperatura">+</button></div>
-        <div class="row"><span class="row-label">Pressão</span><span class="row-value"><input class="row-input" id="pressuresetpoint" data-var="pressuresetpoint" type="number" inputmode="numeric" step="1" min="3" max="13" enterkeyhint="done"> bar</span><button class="step" onclick="adjust('pressuresetpoint', -1)" aria-label="Diminuir pressão">−</button><button class="step" onclick="adjust('pressuresetpoint', 1)" aria-label="Aumentar pressão">+</button></div>
-        <div class="row"><span class="row-label">Pré-infusão</span><span class="row-value"><input class="row-input" id="preinftime" data-var="preinftime" type="number" inputmode="numeric" step="1" min="0" max="20" enterkeyhint="done"> s</span><button class="step" onclick="adjust('preinftime', -1)" aria-label="Diminuir pré-infusão">−</button><button class="step" onclick="adjust('preinftime', 1)" aria-label="Aumentar pré-infusão">+</button></div>
-        <div class="row"><span class="row-label">Pressão na pré-infusão</span><span class="row-value"><input class="row-input" id="prepressure" data-var="prepressure" type="number" inputmode="numeric" step="1" min="1" max="9" enterkeyhint="done"> bar</span><button class="step" onclick="adjust('prepressure', -1)" aria-label="Diminuir pressão da pré-infusão">−</button><button class="step" onclick="adjust('prepressure', 1)" aria-label="Aumentar pressão da pré-infusão">+</button></div>
+        <div class="row classic"><span class="row-label">Pressão</span><span class="row-value"><input class="row-input" id="pressuresetpoint" data-var="pressuresetpoint" type="number" inputmode="numeric" step="1" min="3" max="13" enterkeyhint="done"> bar</span><button class="step" onclick="adjust('pressuresetpoint', -1)" aria-label="Diminuir pressão">−</button><button class="step" onclick="adjust('pressuresetpoint', 1)" aria-label="Aumentar pressão">+</button></div>
+        <div class="row classic"><span class="row-label">Pré-infusão</span><span class="row-value"><input class="row-input" id="preinftime" data-var="preinftime" type="number" inputmode="numeric" step="1" min="0" max="20" enterkeyhint="done"> s</span><button class="step" onclick="adjust('preinftime', -1)" aria-label="Diminuir pré-infusão">−</button><button class="step" onclick="adjust('preinftime', 1)" aria-label="Aumentar pré-infusão">+</button></div>
+        <div class="row classic"><span class="row-label">Pressão na pré-infusão</span><span class="row-value"><input class="row-input" id="prepressure" data-var="prepressure" type="number" inputmode="numeric" step="1" min="1" max="9" enterkeyhint="done"> bar</span><button class="step" onclick="adjust('prepressure', -1)" aria-label="Diminuir pressão da pré-infusão">−</button><button class="step" onclick="adjust('prepressure', 1)" aria-label="Aumentar pressão da pré-infusão">+</button></div>
         <div class="row"><span class="row-label">Peso alvo</span><span class="row-value"><input class="row-input" id="targetweight" data-var="targetweight" type="number" inputmode="decimal" step="0.1" min="0" max="100" enterkeyhint="done"> g</span><button class="step" onclick="adjust('targetweight', -1)" aria-label="Diminuir peso alvo">−</button><button class="step" onclick="adjust('targetweight', 1)" aria-label="Aumentar peso alvo">+</button></div>
-        <div class="row"><span class="row-label">Bloom</span><span class="row-value"><input class="row-input" id="bloomtime" data-var="bloomtime" type="number" inputmode="numeric" step="1" min="0" max="20" enterkeyhint="done"> s</span><button class="step" onclick="adjust('bloomtime', -1)" aria-label="Diminuir bloom">−</button><button class="step" onclick="adjust('bloomtime', 1)" aria-label="Aumentar bloom">+</button></div>
+        <div class="row classic"><span class="row-label">Bloom</span><span class="row-value"><input class="row-input" id="bloomtime" data-var="bloomtime" type="number" inputmode="numeric" step="1" min="0" max="20" enterkeyhint="done"> s</span><button class="step" onclick="adjust('bloomtime', -1)" aria-label="Diminuir bloom">−</button><button class="step" onclick="adjust('bloomtime', 1)" aria-label="Aumentar bloom">+</button></div>
       </div>
     </section>
 
     <nav class="links">
+      <a href="/manual.html">Pressão manual</a>
       <a href="/history.html">Histórico</a>
       <a href="/index.html">Página clássica</a>
       <a href="/config.html">Config</a>

@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Discreet · Profiles</title>
+<!--
+  Shot profile editor for the Discreet firmware. A page of its own: open this file in
+  a browser (it is not on the machine's SD card). It loads and saves /profiles.json on
+  the machine over HTTP (GET /profiles.json, POST /saveProfiles), or imports/exports
+  the JSON file. Format: see ProfileStore.h. The preview runs a JS copy of
+  ProfileEngine.h against a rough machine model: shapes, not real numbers.
+-->
+<style>
+:root {
+  --primary: #7a4a2a; --on-primary: #fff; --primary-container: #ffdcc6;
+  --bg: #fff8f5; --surface-low: #fcf1eb; --surface: #f6ebe5; --surface-high: #f0e6e0; --surface-highest: #eae0da;
+  --on-surface: #221a15; --on-surface-variant: #52443c; --outline: #84746a; --outline-variant: #d7c3b8;
+  --error: #ba1a1a; --error-container: #ffdad6; --ok: #4f6538;
+  --c-pressure: #d9822b; --c-flow: #3b82c4; --c-power: #c2453d; --c-pause: #7d8a96; --c-end: #6b4a35; --c-cond: #4f8a3c;
+  --c-hat: #a0703f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --primary: #f3b78f; --on-primary: #4a2810; --primary-container: #623a1e;
+    --bg: #19120e; --surface-low: #221a15; --surface: #261e19; --surface-high: #312823; --surface-highest: #3c332d;
+    --on-surface: #f0dfd6; --on-surface-variant: #d7c3b8; --outline: #9f8d83; --outline-variant: #52443c;
+    --error: #ffb4ab; --error-container: #93000a; --ok: #b5cf98;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--on-surface); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; }
+
+/* ── Top bar ── */
+header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--outline-variant); }
+.bar { max-width: 1280px; margin: 0 auto; padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.bar h1 { margin: 0 auto 0 0; font-size: 18px; font-weight: 650; }
+.conn { display: flex; align-items: center; gap: 6px; }
+.conn input { width: 150px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--outline-variant); background: var(--surface-high); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--outline); flex: none; }
+.dot.on { background: var(--ok); } .dot.err { background: var(--error); }
+.btn { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--outline-variant); font-weight: 600; font-size: 13px; white-space: nowrap; }
+.btn:hover { background: var(--surface-high); }
+.btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.btn.primary:disabled { opacity: .45; cursor: not-allowed; }
+.btn.small { padding: 5px 10px; font-size: 12px; }
+
+/* ── Layout ── */
+.layout { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+  grid-template-columns: 220px minmax(0, 1fr) 250px; align-items: start; }
+@media (max-width: 1000px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  header { position: static; }
+  .side:first-child { order: -2; } .palette { order: -1; }
+  /* on a phone: tap a block to add it (at the end, or a condition to the selected phase) */
+  .pitem small, .pal-h + .pal + .trash, .palette .trash { display: none; }
+  .pitem { padding: 7px 11px; }
+  .palette h2 { margin-bottom: 6px; }
+  .block input.pname { width: 110px; }
+}
+.panel { background: var(--surface-low); border-radius: 20px; padding: 14px; }
+.panel h2 { margin: 0 0 10px; font-size: 13px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--on-surface-variant); }
+@media (min-width: 1001px) { .side { position: sticky; top: 72px; } }
+
+/* ── Profile list ── */
+.plist { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.plist button { text-align: left; padding: 9px 12px; border-radius: 12px; display: flex; justify-content: space-between; gap: 8px; }
+.plist button:hover { background: var(--surface-high); }
+.plist button.sel { background: var(--primary-container); font-weight: 650; }
+.plist .n { color: var(--on-surface-variant); font-size: 12px; font-variant-numeric: tabular-nums; }
+.plist .bad { color: var(--error); }
+.prow { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 1000px) { .plist { flex-direction: row; flex-wrap: wrap; } }
+
+/* ── Profile header ── */
+.phead { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; margin-bottom: 14px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--on-surface-variant); font-weight: 600; }
+.field input { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--outline-variant); background: var(--surface-high); color: var(--on-surface); font-size: 15px; font-weight: 600; }
+.field input.name { width: min(320px, 70vw); }
+.field input.num { width: 110px; }
+
+/* ── Blocks ── */
+.script { display: flex; flex-direction: column; padding-bottom: 8px; }
+.block { position: relative; color: #fff; border-radius: 6px 12px 12px 12px; padding: 10px 12px 12px; margin-top: 8px;
+  box-shadow: 0 2px 0 rgba(0,0,0,.22); --c: var(--c-pressure); background: var(--c); }
+/* the notch on top and the tab below, as in block languages */
+.block::before { content: ""; position: absolute; left: 20px; top: -8px; width: 30px; height: 9px; background: var(--c); border-radius: 4px 4px 0 0; }
+.block.hat { --c: var(--c-hat); border-radius: 22px 22px 12px 12px; margin-top: 0; padding: 14px 14px 12px; font-weight: 650; }
+.block.hat::before { display: none; }
+.block.pressure { --c: var(--c-pressure); } .block.flow { --c: var(--c-flow); } .block.power { --c: var(--c-power); }
+.block.pause { --c: var(--c-pause); } .block.end { --c: var(--c-end); }
+.block.focus { outline: 3px solid var(--primary); outline-offset: 2px; }
+.block.error { box-shadow: 0 0 0 3px var(--error); }
+.block .line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; min-height: 32px; }
+.block .line + .line { margin-top: 6px; }
+.handle { cursor: grab; touch-action: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 30px; margin-left: -4px; border-radius: 8px; opacity: .85; }
+.handle:hover { background: rgba(255,255,255,.18); }
+.handle svg { width: 18px; height: 18px; }
+.idx { font-weight: 800; font-size: 13px; background: rgba(0,0,0,.22); border-radius: 999px; min-width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
+.kind { font-weight: 750; }
+.block input, .block select { border: 0; border-radius: 999px; padding: 4px 10px; background: #fff; color: #222; font-size: 13px; font-weight: 600; height: 28px; }
+.block select { padding-right: 6px; }
+.block input.v { width: 62px; text-align: center; }
+.block input.pname { width: 150px; background: rgba(255,255,255,.2); color: #fff; }
+.block input.pname::placeholder { color: rgba(255,255,255,.75); }
+.block input:focus, .block select:focus { outline: 2px solid rgba(0,0,0,.45); }
+.block .u { font-size: 12px; opacity: .92; }
+.block .spacer { flex: 1; }
+.iconbtn { width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
+.iconbtn:hover { background: rgba(255,255,255,.2); }
+.iconbtn svg { width: 16px; height: 16px; }
+.note { font-size: 12px; opacity: .9; }
+.warn { margin-top: 8px; font-size: 12px; font-weight: 650; background: var(--error-container); color: var(--on-surface); border-radius: 8px; padding: 5px 9px; }
+
+/* the "até que" C-slot with the condition reporters */
+.until { margin-top: 8px; display: flex; gap: 0; }
+.until .arm { width: 12px; background: rgba(0,0,0,.16); border-radius: 8px 0 0 8px; flex: none; }
+.until .slot { flex: 1; background: rgba(0,0,0,.16); border-radius: 0 10px 10px 0; padding: 7px 8px; display: flex; flex-direction: column; gap: 6px; min-height: 40px; }
+.until .slot.over { background: rgba(255,255,255,.3); }
+.until .label { font-size: 12px; font-weight: 700; opacity: .95; }
+.conds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.or { font-size: 11px; font-weight: 800; opacity: .9; text-transform: uppercase; }
+.cond { display: inline-flex; align-items: center; gap: 5px; background: var(--c-cond); border-radius: 999px; padding: 3px 4px 3px 6px; box-shadow: 0 2px 0 rgba(0,0,0,.2); }
+.cond select, .cond input { height: 26px; font-size: 12px; }
+.cond input.v { width: 54px; }
+.cond .op { background: rgba(0,0,0,.25); color: #fff; border-radius: 999px; padding: 2px 8px; font-weight: 800; height: 24px; }
+.cond .iconbtn { width: 24px; height: 24px; }
+.empty { font-size: 12px; opacity: .85; font-style: italic; }
+.addcond { font-size: 12px; font-weight: 700; color: #fff; background: rgba(255,255,255,.16); border-radius: 999px; padding: 3px 10px; }
+
+.insert { height: 4px; margin: 6px 0 -2px; border-radius: 2px; background: var(--primary); }
+.tail { margin-top: 10px; font-size: 12px; color: var(--on-surface-variant); padding-left: 6px; }
+
+/* ── Palette ── */
+.pal { display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 1000px) { .pal { flex-direction: row; flex-wrap: wrap; } }
+.pitem { touch-action: none; cursor: grab; user-select: none; color: #fff; font-weight: 700; font-size: 13px; padding: 9px 12px; border-radius: 6px 10px 10px 10px; background: var(--c); --c: var(--c-pressure); box-shadow: 0 2px 0 rgba(0,0,0,.22); display: flex; flex-direction: column; gap: 1px; text-align: left; }
+.pitem small { font-weight: 500; opacity: .92; font-size: 11px; }
+.pitem.cond-item { --c: var(--c-cond); border-radius: 999px; padding: 7px 14px; flex-direction: row; }
+.hint { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.pal-h { margin: 14px 0 8px !important; }
+.pal-full { font-size: 12px; color: var(--error); margin-top: 6px; }
+.trash { margin-top: 12px; border: 2px dashed var(--outline-variant); border-radius: 14px; padding: 14px; text-align: center; color: var(--on-surface-variant); font-size: 12px; }
+.trash.over { border-color: var(--error); color: var(--error); background: var(--error-container); }
+
+/* ── Drag ghost ── */
+.ghost { position: fixed; z-index: 100; pointer-events: none; opacity: .9; transform: rotate(2deg); max-width: 420px; }
+body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; }
+
+/* ── Preview ── */
+.preview { margin-top: 16px; }
+.preview-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--on-surface-variant); }
+.legend i { display: inline-block; width: 16px; border-top: 3px solid; margin-right: 5px; vertical-align: middle; }
+canvas { display: block; width: 100%; height: 260px; }
+.seg { display: inline-flex; border: 1px solid var(--outline-variant); border-radius: 999px; overflow: hidden; }
+.seg button { padding: 4px 10px; font-size: 12px; font-weight: 600; }
+.seg button.on { background: var(--primary-container); }
+.simnote { font-size: 12px; color: var(--on-surface-variant); margin-top: 6px; }
+
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 200; background: var(--on-surface); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 600; max-width: 90vw; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.toast.err { background: var(--error); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Discreet · Profiles</h1>
+    <div class="conn" title="Endereço da máquina">
+      <span class="dot" id="connDot"></span>
+      <input id="host" value="discreet.local" aria-label="Endereço da máquina" spellcheck="false">
+      <button class="btn" id="loadBtn">Carregar da máquina</button>
+    </div>
+    <button class="btn" id="importBtn">Abrir JSON</button>
+    <button class="btn" id="exportBtn">Baixar JSON</button>
+    <button class="btn primary" id="sendBtn">Enviar para a máquina</button>
+    <input type="file" id="fileIn" accept=".json,application/json" hidden>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="panel side">
+    <h2>Profiles</h2>
+    <div class="plist" id="plist"></div>
+    <div class="prow">
+      <button class="btn small" id="newBtn">+ Novo</button>
+      <button class="btn small" id="dupBtn">Duplicar</button>
+      <button class="btn small" id="delBtn">Apagar</button>
+    </div>
+  </aside>
+
+  <main>
+    <section class="panel">
+      <div class="phead">
+        <label class="field">Nome<input class="name" id="pname" maxlength="28" spellcheck="false"></label>
+        <label class="field">Peso alvo (g)<input class="num" id="ptarget" type="number" min="1" max="100" step="0.5" placeholder="da tela"></label>
+      </div>
+      <div class="script" id="script"></div>
+    </section>
+
+    <section class="panel preview">
+      <div class="preview-head">
+        <h2 style="margin:0">Prévia</h2>
+        <div class="legend">
+          <span><i style="border-color:var(--c-pressure)"></i>Pressão (bar)</span>
+          <span><i style="border-color:var(--c-flow)"></i>Fluxo (ml/s)</span>
+          <span><i style="border-color:var(--primary);border-top-style:dashed"></i>Peso (g)</span>
+        </div>
+        <div class="seg" id="grind" aria-label="Moagem na simulação">
+          <button data-r="2.6">Grossa</button><button data-r="3.5" class="on">Média</button><button data-r="4.6">Fina</button>
+        </div>
+      </div>
+      <canvas id="chart" height="260"></canvas>
+      <div class="simnote" id="simnote"></div>
+    </section>
+  </main>
+
+  <aside class="panel side palette">
+    <h2>Fases <span class="hint">· arraste ou toque</span></h2>
+    <div class="pal" id="palPhases"></div>
+    <div class="pal-full" id="palFull" hidden>Máximo de 15 fases.</div>
+    <h2 class="pal-h">Condições</h2>
+    <div class="pal" id="palConds"></div>
+    <div class="trash" id="trash">Arraste para cá para apagar</div>
+  </aside>
+</div>
+
+<script>
+'use strict';
+// =============================================================================
+// Model: the JSON of ProfileStore.h
+// =============================================================================
+const MAX_PHASES = 15, MAX_EXITS = 4;
+
+const CONTROLS = {
+  pressure: { label: 'Pressão', unit: 'bar', max: 12, desc: 'segue uma pressão' },
+  flow:     { label: 'Fluxo',   unit: 'ml/s', max: 10, desc: 'segue um fluxo (balança)' },
+  power:    { label: 'Potência', unit: '%',  max: 100, desc: 'bomba em potência fixa' },
+  pause:    { label: 'Pausa',   desc: 'bomba desligada' },
+  end:      { label: 'Fim',     desc: 'para a bomba e abre a válvula' },
+};
+const CURVES = { flat: 'constante', linear: 'linear', ease: 'suave', bell: 'sino' };
+const EXITS = {
+  phaseTime: { label: 'Tempo da fase', unit: 's', def: 10 },
+  shotTime:  { label: 'Tempo do shot', unit: 's', def: 30 },
+  weight:    { label: 'Peso',          unit: 'g', def: 0.5 },
+  weightPct: { label: '% do alvo',     unit: '%', def: 100 },
+  pressure:  { label: 'Pressão',       unit: 'bar', def: 6 },
+  flow:      { label: 'Fluxo',         unit: 'ml/s', def: 1 },
+  temp:      { label: 'Temperatura',   unit: '°C', def: 92 },
+};
+const LIMIT = { pressure: ['fluxo máx', 'ml/s', 10], flow: ['pressão máx', 'bar', 12], power: ['pressão máx', 'bar', 12] };
+
+const ex = (type, value, op = '>=') => ({ type, op, value });
+const phase = (control, o = {}) => ({
+  name: '', control, curve: 'flat', axis: 'time', from: null,
+  to: { pressure: 9, flow: 2, power: 100 }[control] ?? 0,
+  limit: control === 'flow' || control === 'power' ? 9 : null,
+  exits: control === 'pause' ? [ex('phaseTime', 10)] : [], ...o,
+});
+
+// The three profiles of the first request
+const EXAMPLES = [
+  { name: 'Shot 1', targetWeight: 44, phases: [
+    phase('pressure', { name: 'Pré-infusão', to: 2, exits: [ex('weight', 0.5), ex('phaseTime', 25)] }),
+    phase('pause', { name: 'Bloom', exits: [ex('phaseTime', 30)] }),
+    phase('power', { name: 'Subida', to: 100, limit: 9, exits: [ex('pressure', 6)] }),
+    phase('pressure', { name: '5.5 bar', to: 5.5, exits: [ex('phaseTime', 1)] }),
+    phase('pressure', { name: '5 bar', to: 5, exits: [ex('phaseTime', 1)] }),
+    phase('flow', { name: 'Fluxo', to: 2, limit: 9, exits: [ex('weight', 44)] }),
+    phase('end', { name: 'Fim' }),
+  ] },
+  { name: 'Shot 2', targetWeight: null, phases: [
+    phase('pressure', { name: 'Sino', curve: 'bell', axis: 'weight', from: 2, to: 9, exits: [ex('weightPct', 100)] }),
+    phase('end', { name: 'Fim' }),
+  ] },
+  { name: 'Shot 3', targetWeight: null, phases: [
+    phase('flow', { name: 'Fluxo 2', to: 2, limit: 6, exits: [ex('weightPct', 60)] }),
+    phase('pressure', { name: 'Declínio', curve: 'linear', axis: 'weight', from: null, to: 3, exits: [ex('weightPct', 100)] }),
+    phase('end', { name: 'Fim' }),
+  ] },
+];
+
+let doc = load() || { version: 1, profiles: structuredClone(EXAMPLES) };
+let cur = 0;
+let focusPhase = -1;   // where a tapped condition goes
+
+function load() { try { return JSON.parse(localStorage.getItem('discreet-profiles')); } catch { return null; } }
+function save() { localStorage.setItem('discreet-profiles', JSON.stringify(doc)); }
+const P = () => doc.profiles[cur];
+
+// What the firmware would refuse (ProfileStore.h parse + ProfileEngine.h validate)
+function problems(p) {
+  const out = { profile: [], phase: {} };
+  const add = (i, m) => (out.phase[i] ??= []).push(m);
+  if (!p.name.trim()) out.profile.push('Sem nome');
+  if (new TextEncoder().encode(p.name).length > 31) out.profile.push('Nome longo demais');
+  if (doc.profiles.filter((q) => q.name.trim() === p.name.trim()).length > 1) out.profile.push('Nome repetido');
+  if (p.targetWeight != null && (p.targetWeight < 1 || p.targetWeight > 100)) out.profile.push('Peso alvo fora de 1–100 g');
+  if (!p.phases.length) out.profile.push('Nenhuma fase');
+  if (p.phases.length > MAX_PHASES) out.profile.push('Mais de 15 fases');
+  p.phases.forEach((f, i) => {
+    const c = CONTROLS[f.control];
+    if (c.max != null) {
+      if (!(f.to >= 0 && f.to <= c.max)) add(i, `Valor fora de 0–${c.max}`);
+      if (f.from != null && !(f.from >= 0 && f.from <= c.max)) add(i, `Início fora de 0–${c.max}`);
+      if (f.curve !== 'flat') {
+        const span = f.axis === 'time' ? f.exits.some((e) => e.type === 'phaseTime')
+          : f.exits.some((e) => e.type === 'weight' || e.type === 'weightPct');
+        if (!span) add(i, f.axis === 'time' ? 'A curva no tempo precisa da condição “Tempo da fase”: é ela que dá a duração.'
+          : 'A curva no peso precisa da condição “Peso” ou “% do alvo”: é ela que dá onde a curva termina.');
+      }
+    }
+    if (new TextEncoder().encode(f.name).length > 31) add(i, 'Nome longo demais');
+    if (f.exits.length > MAX_EXITS) add(i, 'Mais de 4 condições');
+    if (f.exits.some((e) => !Number.isFinite(e.value))) add(i, 'Condição sem valor');
+  });
+  return out;
+}
+const hasProblems = (p) => { const r = problems(p); return r.profile.length || Object.keys(r.phase).length; };
+
+// =============================================================================
+// Rendering
+// =============================================================================
+const $ = (id) => document.getElementById(id);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : document.createTextNode(k));
+  return el;
+};
+const ICON = {
+  grip: '<svg viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 4H6a2 2 0 0 0-2 2v10" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>',
+};
+const icon = (name) => { const s = h('span'); s.innerHTML = ICON[name]; return s.firstChild; };
+const num = (v) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
+
+function numInput(val, onset, { placeholder = '', cls = 'v', step = 'any' } = {}) {
+  return h('input', { class: cls, type: 'number', step, inputmode: 'decimal', value: val ?? '', placeholder,
+    oninput: (e) => { onset(num(e.target.value)); changed(false); },
+    onchange: () => changed(true) });
+}
+function select(options, val, onset) {
+  const s = h('select', { onchange: (e) => { onset(e.target.value); changed(true); } });
+  for (const [k, label] of Object.entries(options)) s.add(new Option(label, k, false, k === val));
+  return s;
+}
+
+function renderList() {
+  const list = $('plist');
+  list.replaceChildren(...doc.profiles.map((p, i) => h('button', {
+    class: i === cur ? 'sel' : '', onclick: () => { cur = i; focusPhase = -1; renderAll(); },
+  }, h('span', {}, p.name || '(sem nome)'),
+     hasProblems(p) ? h('span', { class: 'n bad', title: 'Tem erros' }, '!') : h('span', { class: 'n' }, p.phases.length + ' fases'))));
+}
+
+function renderHeader() {
+  $('pname').value = P().name;
+  $('ptarget').value = P().targetWeight ?? '';
+}
+
+function renderScript() {
+  const p = P(), probs = problems(p), s = $('script');
+  const hat = h('div', { class: 'block hat' }, 'Quando o shot começar',
+    probs.profile.length ? h('div', { class: 'warn' }, probs.profile.join(' · ')) : null);
+  s.replaceChildren(hat, ...p.phases.map((f, i) => phaseBlock(f, i, probs.phase[i])),
+    h('div', { class: 'tail' }, p.phases.some((f) => f.control === 'end') ? ''
+      : 'Depois da última fase a bomba para. O peso alvo (menos o offset da tela) também encerra o shot a qualquer momento.'));
+  const full = p.phases.length >= MAX_PHASES;
+  $('palFull').hidden = !full;
+  for (const el of $('palPhases').children) el.style.opacity = full ? .45 : 1;
+}
+
+function phaseBlock(f, i, errs) {
+  const c = CONTROLS[f.control];
+  const b = h('div', { class: `block ${f.control}${i === focusPhase ? ' focus' : ''}${errs ? ' error' : ''}`, 'data-i': i,
+    onpointerdown: () => { if (focusPhase !== i) { focusPhase = i; for (const x of document.querySelectorAll('.block.focus')) x.classList.remove('focus'); b.classList.add('focus'); } } });
+
+  const handle = h('span', { class: 'handle', title: 'Arraste para mover', 'data-drag': 'phase', 'data-i': i }, icon('grip'));
+  b.append(h('div', { class: 'line' }, handle, h('span', { class: 'idx' }, i + 1), h('span', { class: 'kind' }, c.label),
+    h('input', { class: 'pname', value: f.name, placeholder: 'nome da fase', maxlength: 28,
+      oninput: (e) => { f.name = e.target.value; changed(false); }, onchange: () => changed(true) }),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'iconbtn', title: 'Duplicar fase', onclick: () => {
+      if (P().phases.length >= MAX_PHASES) return toast('Máximo de 15 fases', true);
+      P().phases.splice(i + 1, 0, structuredClone(f)); changed(true, true); } }, icon('copy')),
+    h('button', { class: 'iconbtn', title: 'Apagar fase', onclick: () => { P().phases.splice(i, 1); focusPhase = -1; changed(true, true); } }, icon('x'))));
+
+  if (c.max != null) {
+    const u = h('span', { class: 'u' }, c.unit);
+    const line = h('div', { class: 'line' });
+    if (f.curve === 'flat') {
+      line.append('manter', numInput(f.to, (v) => (f.to = v)), u);
+    } else if (f.curve === 'bell') {
+      line.append('sino: base', numInput(f.from, (v) => (f.from = v), { placeholder: 'atual' }),
+        'pico', numInput(f.to, (v) => (f.to = v)), u);
+    } else {
+      line.append('de', numInput(f.from, (v) => (f.from = v), { placeholder: 'atual' }),
+        'até', numInput(f.to, (v) => (f.to = v)), u);
+    }
+    line.append(' curva', select(CURVES, f.curve, (v) => {
+      f.curve = v;
+      if (v === 'bell' && f.from == null) f.from = f.control === 'pressure' ? 2 : 0.5;
+    }));
+    if (f.curve !== 'flat') line.append('ao longo do', select({ time: 'tempo', weight: 'peso' }, f.axis, (v) => (f.axis = v)));
+    b.append(line);
+    const [lbl, lu] = LIMIT[f.control];
+    b.append(h('div', { class: 'line' }, lbl, numInput(f.limit, (v) => (f.limit = v), { placeholder: '—' }), h('span', { class: 'u' }, lu),
+      f.control === 'flow' ? h('span', { class: 'note' }, '· fluxo medido pela balança (g ≈ ml), com ~1 s de atraso') : null));
+  } else {
+    b.append(h('div', { class: 'line note' }, c.desc + (f.control === 'end' ? ' (o shot termina aqui)' : '')));
+  }
+
+  if (f.control !== 'end') b.append(untilSlot(f, i));
+  if (errs) b.append(h('div', { class: 'warn' }, errs.join(' ')));
+  return b;
+}
+
+function untilSlot(f, i) {
+  const conds = h('div', { class: 'conds' });
+  f.exits.forEach((e, k) => {
+    if (k) conds.append(h('span', { class: 'or' }, 'ou'));
+    conds.append(condChip(f, e, k));
+  });
+  if (!f.exits.length) conds.append(h('span', { class: 'empty' }, 'sem condição: segue até o peso alvo'));
+  if (f.exits.length < MAX_EXITS) conds.append(h('button', { class: 'addcond', onclick: () => addExit(i, 'phaseTime') }, '+ condição'));
+  return h('div', { class: 'until' }, h('div', { class: 'arm' }),
+    h('div', { class: 'slot', 'data-slot': i }, h('div', { class: 'label' }, 'até que'), conds));
+}
+
+function condChip(f, e, k) {
+  const types = Object.fromEntries(Object.entries(EXITS).map(([t, x]) => [t, x.label]));
+  return h('span', { class: 'cond' },
+    select(types, e.type, (v) => { e.type = v; e.value = EXITS[v].def; }),
+    h('button', { class: 'op', title: 'Trocar ≥ / ≤', onclick: () => { e.op = e.op === '>=' ? '<=' : '>='; changed(true); } }, e.op === '>=' ? '≥' : '≤'),
+    numInput(e.value, (v) => (e.value = v)),
+    h('span', { class: 'u' }, EXITS[e.type].unit),
+    h('button', { class: 'iconbtn', title: 'Tirar condição', onclick: () => { f.exits.splice(k, 1); changed(true, true); } }, icon('x')));
+}
+
+function renderPalette() {
+  $('palPhases').replaceChildren(...['pressure', 'flow', 'power', 'pause', 'end'].map((k) =>
+    h('button', { class: 'pitem', style: `--c: var(--c-${k})`, 'data-drag': 'newphase', 'data-k': k },
+      CONTROLS[k].label, h('small', {}, CONTROLS[k].desc))));
+  $('palConds').replaceChildren(...Object.entries(EXITS).map(([k, x]) =>
+    h('button', { class: 'pitem cond-item', 'data-drag': 'newcond', 'data-k': k }, x.label)));
+}
+
+function renderAll() { renderList(); renderHeader(); renderScript(); updateSend(); preview(); }
+
+// After an edit. structural: the blocks must be rebuilt (not while typing in them)
+let previewTimer;
+function changed(structural, rebuild = false) {
+  save();
+  if (rebuild || structural) { renderScript(); renderList(); }
+  updateSend();
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(preview, structural ? 0 : 250);
+}
+function updateSend() {
+  const bad = doc.profiles.filter(hasProblems);
+  $('sendBtn').disabled = !!bad.length;
+  $('sendBtn').title = bad.length ? 'Corrija: ' + bad.map((p) => p.name || '(sem nome)').join(', ') : '';
+}
+
+function addExit(i, type) {
+  const f = P().phases[i];
+  if (!f || f.control === 'end') return toast('Escolha uma fase (não o Fim) para a condição', true);
+  if (f.exits.length >= MAX_EXITS) return toast('Máximo de 4 condições por fase', true);
+  f.exits.push(ex(type, EXITS[type].def));
+  focusPhase = i;
+  changed(true, true);
+}
+function addPhase(k, at = P().phases.length) {
+  if (P().phases.length >= MAX_PHASES) return toast('Máximo de 15 fases', true);
+  P().phases.splice(at, 0, phase(k, { name: '' }));
+  focusPhase = at;
+  changed(true, true);
+}
+
+// =============================================================================
+// Drag and drop (pointer events: mouse and touch alike)
+// =============================================================================
+let drag = null;
+document.addEventListener('pointerdown', (e) => {
+  const src = e.target.closest('[data-drag]');
+  if (!src || e.button > 0) return;
+  drag = { src, kind: src.dataset.drag, k: src.dataset.k, i: +src.dataset.i, x0: e.clientX, y0: e.clientY, started: false };
+});
+document.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if (!drag.started) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+    drag.started = true;
+    document.body.classList.add('dragging');
+    const model = drag.kind === 'phase' ? drag.src.closest('.block') : drag.src;
+    drag.ghost = model.cloneNode(true);
+    drag.ghost.classList.add('ghost');
+    drag.ghost.style.width = Math.min(model.offsetWidth, 420) + 'px';
+    document.body.append(drag.ghost);
+    if (drag.kind === 'phase') model.style.opacity = .35;
+  }
+  e.preventDefault();
+  drag.ghost.style.left = e.clientX + 8 + 'px';
+  drag.ghost.style.top = e.clientY + 8 + 'px';
+  if (e.clientY < 70) scrollBy(0, -12); else if (e.clientY > innerHeight - 50) scrollBy(0, 12);
+  dragTarget(e, drag.kind);
+}, { passive: false });
+document.addEventListener('pointerup', (e) => {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (!d.started) {   // a tap
+    if (d.kind === 'newphase') addPhase(d.k);
+    if (d.kind === 'newcond') addExit(focusPhase >= 0 ? focusPhase : lastOpenPhase(), d.k);
+    return;
+  }
+  const t = dragTarget(e, d.kind);
+  clearDragMarks();
+  d.ghost.remove();
+  document.body.classList.remove('dragging');
+  const ph = P().phases;
+  if (d.kind === 'phase') {
+    if (t.trash) { ph.splice(d.i, 1); focusPhase = -1; return changed(true, true); }
+    if (t.insert != null) {
+      const [f] = ph.splice(d.i, 1);
+      const at = t.insert > d.i ? t.insert - 1 : t.insert;
+      ph.splice(at, 0, f);
+      focusPhase = at;
+    }
+    return changed(true, true);
+  }
+  if (d.kind === 'newphase' && t.insert != null) return addPhase(d.k, t.insert);
+  if (d.kind === 'newcond' && t.slot != null) return addExit(t.slot, d.k);
+});
+document.addEventListener('pointercancel', () => {
+  if (!drag) return;
+  drag.ghost?.remove();
+  clearDragMarks();
+  document.body.classList.remove('dragging');
+  drag = null;
+  renderScript();
+});
+
+function lastOpenPhase() {
+  const ph = P().phases;
+  for (let i = ph.length - 1; i >= 0; i--) if (ph[i].control !== 'end') return i;
+  return -1;
+}
+function clearDragMarks() {
+  document.querySelector('.insert')?.remove();
+  for (const el of document.querySelectorAll('.over')) el.classList.remove('over');
+}
+function dragTarget(e, kind) {
+  clearDragMarks();
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  if (kind === 'newcond') {
+    const slot = under?.closest('[data-slot]') || under?.closest('.block[data-i]')?.querySelector('[data-slot]');
+    if (!slot) return {};
+    slot.classList.add('over');
+    return { slot: +slot.dataset.slot };
+  }
+  const trash = $('trash');
+  if (kind === 'phase' && (under?.closest('#trash') || under?.closest('.palette'))) { trash.classList.add('over'); return { trash: true }; }
+  const script = $('script'), r = script.getBoundingClientRect();
+  if (e.clientX < r.left - 40 || e.clientX > r.right + 40) return {};
+  const blocks = [...script.querySelectorAll(':scope > .block[data-i]')];
+  let at = blocks.length;
+  for (const b of blocks) {
+    const br = b.getBoundingClientRect();
+    if (e.clientY < br.top + br.height / 2) { at = +b.dataset.i; break; }
+  }
+  if (kind === 'newphase' && P().phases.length >= MAX_PHASES) return {};
+  const mark = h('div', { class: 'insert' });
+  (blocks.find((b) => +b.dataset.i === at) || script.querySelector('.tail')).before(mark);
+  return { insert: at };
+}
+
+// =============================================================================
+// Profiles list, header, files, machine
+// =============================================================================
+$('pname').addEventListener('input', (e) => { P().name = e.target.value; changed(false); renderList(); });
+$('pname').addEventListener('change', () => changed(true));
+$('ptarget').addEventListener('input', (e) => { P().targetWeight = num(e.target.value); changed(false); });
+$('ptarget').addEventListener('change', () => changed(true));
+
+function uniqueName(base) {
+  let n = base, k = 2;
+  while (doc.profiles.some((p) => p.name === n)) n = `${base} ${k++}`;
+  return n;
+}
+$('newBtn').onclick = () => {
+  doc.profiles.push({ name: uniqueName('Novo profile'), targetWeight: null,
+    phases: [phase('pressure', { name: 'Pré-infusão', to: 3, exits: [ex('phaseTime', 8)] }), phase('pressure', { name: 'Extração', to: 9, exits: [ex('weightPct', 100)] })] });
+  cur = doc.profiles.length - 1; focusPhase = -1; save(); renderAll();
+};
+$('dupBtn').onclick = () => {
+  const c = structuredClone(P()); c.name = uniqueName(c.name + ' cópia');
+  doc.profiles.splice(cur + 1, 0, c); cur++; save(); renderAll();
+};
+$('delBtn').onclick = () => {
+  if (!confirm(`Apagar “${P().name}”? (só some da máquina quando você enviar)`)) return;
+  doc.profiles.splice(cur, 1);
+  if (!doc.profiles.length) doc.profiles.push(structuredClone(EXAMPLES[0]));
+  cur = Math.min(cur, doc.profiles.length - 1); save(); renderAll();
+};
+
+// The JSON the firmware reads: only known keys, numbers or null
+function exportDoc() {
+  return { version: 1, profiles: doc.profiles.map((p) => ({
+    name: p.name.trim(), targetWeight: p.targetWeight ?? null,
+    phases: p.phases.map((f) => ({ name: f.name.trim(), control: f.control, curve: f.curve, axis: f.axis,
+      from: f.from ?? null, to: f.to ?? 0, limit: f.limit ?? null,
+      exits: f.exits.map((e) => ({ type: e.type, op: e.op, value: e.value })) })),
+  })) };
+}
+function importDoc(d) {
+  if (!d || !Array.isArray(d.profiles)) throw new Error('não é um profiles.json');
+  doc = { version: 1, profiles: d.profiles.map((p) => ({ name: String(p.name ?? ''), targetWeight: p.targetWeight ?? null,
+    phases: (p.phases || []).map((f) => ({ ...phase(f.control in CONTROLS ? f.control : 'pressure'), ...f, exits: f.exits || [] })) })) };
+  if (!doc.profiles.length) doc.profiles.push(structuredClone(EXAMPLES[0]));
+  cur = 0; focusPhase = -1; save(); renderAll();
+}
+
+$('exportBtn').onclick = () => {
+  const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(exportDoc(), null, 2)], { type: 'application/json' })), download: 'profiles.json' });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('importBtn').onclick = () => $('fileIn').click();
+$('fileIn').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try { importDoc(JSON.parse(await f.text())); toast(`${doc.profiles.length} profiles abertos`); }
+  catch (err) { toast('Arquivo inválido: ' + err.message, true); }
+};
+
+const host = () => {
+  const v = $('host').value.trim().replace(/\/+$/, '');
+  return /^https?:\/\//.test(v) ? v : 'http://' + v;
+};
+$('host').value = localStorage.getItem('discreet-host') || 'discreet.local';
+$('host').onchange = () => localStorage.setItem('discreet-host', $('host').value.trim());
+function conn(state) { $('connDot').className = 'dot' + (state === true ? ' on' : state === false ? ' err' : ''); }
+
+async function machine(path, opts) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(host() + path, { ...opts, signal: ctl.signal, cache: 'no-store' });
+    conn(true);
+    return r;
+  } catch (err) {
+    conn(false);
+    throw new Error('sem resposta de ' + host() + (location.protocol === 'https:' ? ' (esta página está em https: abra o arquivo localmente)' : ''));
+  } finally { clearTimeout(t); }
+}
+
+$('loadBtn').onclick = async () => {
+  try {
+    const d = await (await machine('/profiles.json')).json();
+    if (!d.profiles?.length) return toast('A máquina ainda não tem profiles: os daqui ficam como estão');
+    importDoc(d);
+    toast(`${doc.profiles.length} profiles carregados da máquina`);
+  } catch (err) { toast(err.message, true); }
+};
+$('sendBtn').onclick = async () => {
+  try {
+    // text/plain keeps it a "simple" request: no CORS preflight needed
+    const r = await machine('/saveProfiles', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(exportDoc()) });
+    const msg = await r.text();
+    if (!r.ok) return toast('A máquina recusou: ' + msg, true);
+    toast('Enviado. Escolha o profile na tela de café.');
+  } catch (err) { toast(err.message, true); }
+};
+
+let toastTimer;
+function toast(msg, err = false) {
+  document.querySelector('.toast')?.remove();
+  const t = h('div', { class: 'toast' + (err ? ' err' : ''), role: 'status' }, msg);
+  document.body.append(t);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.remove(), err ? 6000 : 3000);
+}
+
+// =============================================================================
+// Preview: JS copy of ProfileEngine.h + the machine model of tools/profile-test
+// =============================================================================
+const CTRL = { pressure: 0, flow: 1, power: 2, pause: 3, end: 4 };
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+function shape(curve, from, to, x) {
+  x = clamp(x, 0, 1);
+  if (curve === 'linear') return from + (to - from) * x;
+  if (curve === 'ease') return from + (to - from) * x * x * (3 - 2 * x);
+  if (curve === 'bell') { const z = (x - 0.5) / 0.18; return from + (to - from) * Math.exp(-0.5 * z * z); }
+  return to;
+}
+const find = (f, t) => f.exits.find((e) => e.type === t);
+
+function runner(p, target) {
+  let idx = -1, done = false, t0 = 0, w0 = 0, v0 = 0;
+  const enter = (i, s) => {
+    idx = i; t0 = s.ms; w0 = isNaN(s.w) ? 0 : s.w;
+    const c = p.phases[i].control;
+    v0 = c === 'flow' ? (isNaN(s.f) ? 0 : s.f) : c === 'power' ? s.pow : s.p;
+  };
+  const progress = (f, s) => {
+    if (f.axis === 'time') { const e = find(f, 'phaseTime'); return e && e.value > 0 ? clamp((s.ms - t0) / 1000 / e.value, 0, 1) : 0; }
+    if (isNaN(s.w)) return 0;
+    const e = find(f, 'weight'), e2 = find(f, 'weightPct');
+    const end = e ? e.value : e2 ? e2.value / 100 * target : NaN;
+    if (!(end > w0)) return 1;
+    return clamp((s.w - w0) / (end - w0), 0, 1);
+  };
+  const hit = (f, s) => f.exits.some((e) => {
+    const v = { phaseTime: (s.ms - t0) / 1000, shotTime: s.ms / 1000, weight: s.w, weightPct: target > 0 ? s.w / target * 100 : NaN,
+      pressure: s.ms < 600 ? NaN : s.p, flow: s.f, temp: s.T }[e.type];
+    return !isNaN(v) && (e.op === '<=' ? v <= e.value : v >= e.value);
+  });
+  return {
+    start(s) { done = false; enter(0, s); },
+    get phase() { return idx; }, get ended() { return done; },
+    update(s) {
+      if (done) return { control: 'end' };
+      let changed = false;
+      if (hit(p.phases[idx], s)) {
+        if (idx + 1 >= p.phases.length) { done = true; return { control: 'end' }; }
+        enter(idx + 1, s); changed = true;
+      }
+      const f = p.phases[idx];
+      if (f.control === 'end') { done = true; return { control: 'end' }; }
+      const from = f.from == null ? v0 : f.from;
+      return { control: f.control, phase: idx, changed, limit: f.limit ?? NaN,
+        target: f.curve === 'flat' ? f.to : shape(f.curve, from, f.to, progress(f, s)) };
+    },
+  };
+}
+
+function pumpCtl() {
+  let trim = 0, ticks = 0, flowP = NaN, capP = NaN, last = -1, ptgt = 0;
+  const base = (bar) => {
+    const Pp = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11], D = [132, 140, 143, 147, 149, 153, 155, 160, 170, 190];
+    if (bar <= Pp[0]) return D[0];
+    for (let i = 1; i < 10; i++) if (bar <= Pp[i]) return D[i - 1] + (D[i] - D[i - 1]) * (bar - Pp[i - 1]) / (Pp[i] - Pp[i - 1]);
+    return D[9];
+  };
+  const pressure = (tgt, p) => {
+    ptgt = tgt;
+    if (tgt < 0.3) { trim = 0; return 0; }
+    if (p < tgt - 1.5) return 255;
+    if (++ticks >= 4) { ticks = 0; if (p < tgt - 0.2) trim += 1; else if (p > tgt + 0.2) trim -= 2; trim = clamp(trim, -30, 60); }
+    if (p > tgt + 0.3) return 0;
+    return clamp(base(tgt) + trim, 120, 255);
+  };
+  return {
+    get target() { return ptgt; },
+    update(c, s) {
+      if (c.phase !== last) { last = c.phase; flowP = NaN; capP = NaN; }
+      const dt = 0.05;
+      if (s.p > 11.5) return 0;
+      if (c.control === 'pressure') {
+        let tgt = c.target;
+        if (!isNaN(c.limit) && !isNaN(s.f)) {
+          if (isNaN(capP)) capP = 12;
+          capP = clamp(capP + (s.f > c.limit ? -0.6 * 2 * (s.f - c.limit) * dt : dt), 0, 12);
+          tgt = Math.min(tgt, capP);
+        }
+        return pressure(tgt, s.p);
+      }
+      if (c.control === 'flow') {
+        const maxP = isNaN(c.limit) ? 9 : c.limit;
+        if (isNaN(flowP)) flowP = s.p;
+        flowP = clamp(flowP + 0.6 * (c.target - (isNaN(s.f) ? 0 : s.f)) * dt, 0, maxP);
+        return pressure(flowP, s.p);
+      }
+      if (c.control === 'power') {
+        ptgt = NaN;
+        if (!isNaN(c.limit) && s.p > c.limit) return 0;
+        return c.target >= 1 ? Math.round(120 + (clamp(c.target, 1, 100) - 1) * 135 / 99) : 0;
+      }
+      ptgt = 0;
+      return 0;
+    },
+  };
+}
+
+function simulate(p, R) {
+  const target = p.targetWeight ?? 36, offset = 4;
+  const m = { p: 0, basket: 0, absorbed: 0, cup: 0, cupFlow: 0 };
+  const step = (d, dt) => {
+    const frac = d < 120 ? 0 : (d - 110) / 145, pmax = 15 * frac;
+    const q = frac <= 0 ? 0 : 7 * frac * Math.max(0, 1 - m.p / pmax);
+    const puck = m.basket < 8 ? 0 : m.p / R;
+    m.basket += q * dt;
+    m.p = m.basket < 8 ? 0 : Math.max(0, m.p + 4 * (q - puck) * dt);
+    if (m.absorbed < 8) m.absorbed += puck * dt; else m.cupFlow += (puck * 0.92 - m.cupFlow) * dt / 0.8;
+    m.cup += m.cupFlow * dt;
+  };
+  const run = runner(p, target), pump = pumpCtl();
+  let dim = 0, flow = 0, lastW = NaN, lastMs = 0, stopMs = null, why = '';
+  const out = [], marks = [];
+  const s = { ms: 0, p: 0, w: NaN, f: NaN, T: 93, pow: 0 };
+  run.start(s); marks.push([0, 0]);
+  for (let ms = 0; ms <= 120000; ms += 50) {
+    for (let k = 0; k < 5; k++) step(dim, 0.01);
+    s.ms = ms; s.p = ms < 500 ? 0 : m.p;
+    s.w = ms < 1500 ? NaN : Math.round(m.cup * 10) / 10;
+    if (isNaN(s.w)) { lastW = NaN; s.f = NaN; }
+    else if (isNaN(lastW)) { lastW = s.w; lastMs = ms; s.f = flow; }
+    else if (ms - lastMs >= 200) { flow = 0.7 * flow + 0.3 * Math.max(0, (s.w - lastW) * 1000 / (ms - lastMs)); lastW = s.w; lastMs = ms; s.f = flow; }
+    else s.f = flow;
+    s.pow = dim < 120 ? 0 : 1 + (dim - 120) * 99 / 135;
+    if (stopMs == null) {
+      if (!isNaN(s.w) && s.w >= target - offset) { stopMs = ms; why = 'peso alvo'; }
+      const c = run.update(s);
+      if (stopMs == null && run.ended) { stopMs = ms; why = 'fim das fases'; }
+      if (c.changed) marks.push([ms, c.phase]);
+      dim = stopMs == null ? pump.update(c, s) : 0;
+    } else dim = 0;
+    if (ms % 250 === 0) out.push({ t: ms / 1000, p: m.p, f: m.cupFlow, w: m.cup, tgt: pump.target });
+    if (stopMs != null && ms - stopMs > 3000) break;
+  }
+  return { out, marks, stopMs, why, target };
+}
+
+let grindR = 3.5;
+for (const b of $('grind').children) b.onclick = () => {
+  grindR = +b.dataset.r;
+  for (const x of $('grind').children) x.classList.toggle('on', x === b);
+  preview();
+};
+
+const cssv = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function preview() {
+  const p = exportDoc().profiles[cur], c = $('chart');
+  const dpr = devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (hasProblems(P())) { $('simnote').textContent = 'Corrija os erros para ver a prévia.'; return; }
+  const r = simulate(p, grindR);
+  const L = 30, Rm = 34, T = 18, B = 20, w = W - L - Rm, hh = H - T - B;
+  const tMax = Math.max(20, Math.ceil(r.out.at(-1).t / 10) * 10);
+  const wMax = Math.ceil(Math.max(r.target, ...r.out.map((o) => o.w)) * 1.1 / 20) * 20;   // round labels
+  const X = (t) => L + t / tMax * w, Yp = (v) => T + hh - clamp(v, 0, 12) / 12 * hh, Yw = (v) => T + hh - clamp(v, 0, wMax) / wMax * hh;
+  const colors = { pressure: cssv('--c-pressure'), flow: cssv('--c-flow'), power: cssv('--c-power'), pause: cssv('--c-pause'), end: cssv('--c-end') };
+
+  // phase bands
+  g.font = '600 11px system-ui, sans-serif';
+  r.marks.forEach(([ms, i], k) => {
+    const x0 = X(ms / 1000), x1 = X(k + 1 < r.marks.length ? r.marks[k + 1][0] / 1000 : (r.stopMs ?? tMax * 1000) / 1000);
+    g.globalAlpha = 0.13; g.fillStyle = colors[p.phases[i].control]; g.fillRect(x0, T, Math.max(1, x1 - x0), hh);
+    g.globalAlpha = 1; g.fillStyle = colors[p.phases[i].control];
+    if (x1 - x0 > 12) g.fillText(String(i + 1), x0 + 3, T - 5);
+  });
+  // grid
+  g.strokeStyle = cssv('--outline-variant'); g.fillStyle = cssv('--on-surface-variant'); g.lineWidth = 1;
+  g.font = '10px system-ui, sans-serif';
+  for (let i = 0; i <= 4; i++) {
+    const y = T + hh * i / 4;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(L + w, y); g.stroke();
+    g.textAlign = 'right'; g.fillText(String(12 - i * 3), L - 5, y + 3);
+    g.textAlign = 'left'; g.fillText(String(Math.round(wMax - i * wMax / 4)), L + w + 5, y + 3);
+  }
+  g.textAlign = 'center';
+  for (let t = 0; t <= tMax; t += tMax > 60 ? 20 : 10) g.fillText(t + 's', X(t), H - 5);
+  // pump stop
+  if (r.stopMs != null) { g.setLineDash([2, 3]); g.strokeStyle = cssv('--on-surface-variant'); const x = X(r.stopMs / 1000); g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + hh); g.stroke(); g.setLineDash([]); }
+  const line = (key, Y, color, dash = []) => {
+    g.strokeStyle = color; g.lineWidth = 2.2; g.setLineDash(dash); g.beginPath();
+    r.out.forEach((o, i) => { const y = Y(o[key]); i ? g.lineTo(X(o.t), y) : g.moveTo(X(o.t), y); });
+    g.stroke(); g.setLineDash([]);
+  };
+  line('w', Yw, cssv('--primary'), [6, 4]);
+  line('f', Yp, colors.flow);   // ml/s on the bar axis (both 0–12)
+  line('p', Yp, colors.pressure);
+  $('simnote').textContent = r.stopMs == null
+    ? 'Na simulação o shot não terminou em 2 min: confira as condições das fases.'
+    : `Simulação aproximada (pastilha ${$('grind').querySelector('.on').textContent.toLowerCase()}, alvo ${r.target} g − 4 g de offset): bomba para em ${(r.stopMs / 1000).toFixed(0)} s por ${r.why}. Eixo esquerdo: bar e ml/s; direito: g.`;
+}
+addEventListener('resize', () => preview());
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => preview());
+
+renderPalette();
+renderAll();
+</script>
+</body>
+</html>
