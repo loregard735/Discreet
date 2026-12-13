@@ -13,11 +13,7 @@
 #include "WebLog.h"
 #include "LogPage.h"
 
-// ===== BLE Scale Variables (KP2048B) =====
-static NimBLEUUID SCALE_SERVICE_UUID("0000FFB0-0000-1000-8000-00805F9B34FB");
-static NimBLEUUID SCALE_DATA_UUID("0000FFB2-0000-1000-8000-00805F9B34FB");
-static NimBLEUUID SCALE_WRITE_UUID("0000FFB1-0000-1000-8000-00805F9B34FB");
-
+// ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
 NimBLEClient* scaleClient = nullptr;
 NimBLERemoteCharacteristic* scaleWriteChar = nullptr;
@@ -26,6 +22,8 @@ NimBLEAdvertisedDevice* scaleTarget = nullptr;
 volatile float scaleWeight = 0;
 volatile bool scaleConnected = false;
 volatile bool tareRequested = false;
+volatile int  scaleBattery = -1;          // %, -1 = unknown
+char scaleDeviceName[32] = "";            // "TIMEMORE_Dot"
 
 // ===== Load cell (HX711) =====
 HX711 loadCell;
@@ -431,6 +429,8 @@ void handleGetValues() {
   if (scaleConnected) {
     doc["weight"] = scaleWeight;
     doc["scaleOn"] = true;
+    doc["scaleBattery"] = (int)scaleBattery;
+    doc["scaleName"] = scaleDeviceName;
   } else if (loadCellValid) {
     doc["weight"] = loadCellWeight;
     doc["scaleOn"] = true;
@@ -809,38 +809,210 @@ void steam(){
 /*
 Bluetooth Scale Intigration Code START
 */
-// ===== BLE Scale (KP2048B) =====
+// ===== BLE Scale (Timemore "2025" protocol: Echo Dot / DOT, Basic 3, Espresso) =====
+// Port of the protocol in github.com/loregard735/brewscale (docs/BLE_PROTOCOL.md),
+// confirmed there on a TIMEMORE_Dot (TES017, fw v1.0.4).
+//
+// Frame (both directions): A5 5A | type | cmd | len (u16 BE) | payload | CRC16 (u16 BE)
+//   type 0x02 = read (no payload), 0x03 = write; from the scale 0x01 = spontaneous
+//   (weight ~10 Hz, battery), 0x02 = read reply, 0x03 = write ack (payload[0] == 1 → ok).
+//   CRC-16/MODBUS over header + payload, stored big-endian. The DOT sends 00 00 there,
+//   so incoming CRCs are not checked; outgoing frames always carry the real CRC.
+//
+// Connection: find the scale by manufacturer data (company 0xFFFF, byte 0 = 1
+// "connectable", byte 1 = model code) → connect (MTU exchange) → subscribe FFF1 →
+// wait 500 ms → read battery, model, unit, name → ready once the model (0x13) answers.
 
-bool isScaleName(const std::string& name) {
-  return name.rfind("blackcoffee", 0) == 0 ||
-         name.rfind("my_scale", 0) == 0 ||
-         name.rfind("MY_SCALE", 0) == 0;
+static const uint8_t SC_CMD_WEIGHT = 0x01;
+static const uint8_t SC_CMD_BATTERY = 0x05;
+static const uint8_t SC_CMD_UNIT = 0x06;
+static const uint8_t SC_CMD_NAME = 0x0C;
+static const uint8_t SC_CMD_TARE = 0x0D;
+static const uint8_t SC_CMD_FIRMWARE = 0x10;
+static const uint8_t SC_CMD_MODEL = 0x13;
+
+static const unsigned long SCALE_MODEL_TIMEOUT_MS = 3000;   // per try, two tries
+static const unsigned long SCALE_WRITE_GAP_MS = 100;        // the scale dislikes write bursts
+static const unsigned long SCALE_RETRY_DELAY_MS = 2000;     // after a drop or failed attempt
+
+volatile int  scaleUnitCode = 0;          // 0x06 reply: 1 → ÷100, anything else → ÷10
+volatile bool scaleModelOk = false;       // set by the 0x13 reply; required for "connected"
+char scaleModelName[16] = "";             // "TES017" = DOT
+
+static uint16_t scaleCrc16(const uint8_t* d, size_t n) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < n; i++) {
+    crc ^= d[i];
+    for (int b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1;
+  }
+  return crc;
 }
 
+// Builds a frame into `out` (needs len + 8 bytes); returns its size.
+static size_t scaleFrame(uint8_t* out, uint8_t type, uint8_t cmd, const uint8_t* payload, uint16_t len) {
+  out[0] = 0xA5; out[1] = 0x5A; out[2] = type; out[3] = cmd;
+  out[4] = len >> 8; out[5] = len & 0xFF;
+  if (len) memcpy(out + 6, payload, len);
+  uint16_t crc = scaleCrc16(out, 6 + len);
+  out[6 + len] = crc >> 8; out[7 + len] = crc & 0xFF;
+  return len + 8;
+}
+
+static bool scaleSend(const uint8_t* frame, size_t n) {
+  if (!scaleWriteChar) return false;
+  bool ok = scaleWriteChar->writeValue(frame, n, scaleWriteChar->canWrite());
+  vTaskDelay(pdMS_TO_TICKS(SCALE_WRITE_GAP_MS));
+  return ok;
+}
+
+static bool scaleRead(uint8_t cmd) {
+  uint8_t f[8];
+  return scaleSend(f, scaleFrame(f, 0x02, cmd, nullptr, 0));
+}
+
+static bool scaleTare() {
+  const uint8_t p[2] = {0, 0};
+  uint8_t f[10];
+  return scaleSend(f, scaleFrame(f, 0x03, SC_CMD_TARE, p, 2));   // A5 5A 03 0D 00 02 00 00 7B FC
+}
+
+static void scaleCopyText(char* dst, size_t cap, const uint8_t* p, size_t n) {
+  size_t k = 0;
+  for (size_t i = 0; i < n && k + 1 < cap; i++) if (p[i] > ' ' && p[i] < 0x7F) dst[k++] = p[i];
+  dst[k] = '\0';
+}
+
+// Runs on the NimBLE host task (notify callback).
+static void scaleHandleFrame(uint8_t type, uint8_t cmd, const uint8_t* p, uint16_t n) {
+  if (type == 0x03) {   // write ack
+    Log.printf("Scale: ack cmd 0x%02X %s\n", cmd, (n && p[0] == 1) ? "ok" : "FAILED");
+    return;
+  }
+  switch (cmd) {
+    case SC_CMD_WEIGHT:
+      if (n >= 8) {   // i32 BE weight, i16 BE flow, u16 BE timer, [u8 overload]
+        int32_t raw = (int32_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]);
+        scaleWeight = raw / (scaleUnitCode == 1 ? 100.0f : 10.0f);
+      }
+      break;
+    case SC_CMD_BATTERY:
+      if (n >= 2) scaleBattery = p[1];
+      break;
+    case SC_CMD_UNIT:
+      if (n >= 1) scaleUnitCode = p[0];
+      break;
+    case SC_CMD_NAME:
+      scaleCopyText(scaleDeviceName, sizeof(scaleDeviceName), p, n);
+      break;
+    case SC_CMD_FIRMWARE: {
+      char fw[16];
+      scaleCopyText(fw, sizeof(fw), p, n);
+      Log.printf("Scale: firmware %s\n", fw);
+      break;
+    }
+    case SC_CMD_MODEL:
+      scaleCopyText(scaleModelName, sizeof(scaleModelName), p, n);
+      // TES08 is the legacy protocol, not supported
+      scaleModelOk = scaleModelName[0] && strncmp(scaleModelName, "TES08", 5) != 0;
+      break;
+  }
+}
+
+// A notification may hold several frames, or part of one; keep the remainder.
+static uint8_t scaleRx[512];
+static size_t scaleRxLen = 0;
+
 void scaleNotify(NimBLERemoteCharacteristic* c, uint8_t* d, size_t len, bool isNotify) {
-  if (len < 15) return;
-  bool neg = ((d[2] >> 4) == 0x8 || (d[2] >> 4) == 0xC);
-  int32_t raw = ((uint32_t)(d[3] & 0x0F) << 24) | ((uint32_t)d[4] << 16) | ((uint32_t)d[5] << 8) | d[6];
-  scaleWeight = (neg ? -raw : raw) / 1000.0f;
+  if (scaleRxLen + len > sizeof(scaleRx)) scaleRxLen = 0;   // garbage, start over
+  memcpy(scaleRx + scaleRxLen, d, len);
+  scaleRxLen += len;
+
+  size_t i = 0;
+  while (true) {
+    size_t s = i;
+    while (s + 1 < scaleRxLen && !(scaleRx[s] == 0xA5 && scaleRx[s + 1] == 0x5A)) s++;
+    if (s + 1 >= scaleRxLen) {   // no header: keep a trailing A5, it may start the next frame
+      i = (scaleRxLen && scaleRx[scaleRxLen - 1] == 0xA5) ? scaleRxLen - 1 : scaleRxLen;
+      break;
+    }
+    if (scaleRxLen - s < 6) { i = s; break; }
+    uint16_t plen = ((uint16_t)scaleRx[s + 4] << 8) | scaleRx[s + 5];
+    if (plen + 8 > sizeof(scaleRx)) { i = s + 2; continue; }
+    if (scaleRxLen - s < (size_t)plen + 8) { i = s; break; }
+    scaleHandleFrame(scaleRx[s + 2], scaleRx[s + 3], scaleRx + s + 6, plen);
+    i = s + plen + 8;
+  }
+  if (i >= scaleRxLen) scaleRxLen = 0;
+  else { memmove(scaleRx, scaleRx + i, scaleRxLen - i); scaleRxLen -= i; }
 }
 
 class ScaleScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* dev) override {
-    if (scaleTarget || !dev->haveName() || !isScaleName(dev->getName())) return;
+    if (scaleTarget || scaleConnected) return;
+    if (!dev->isConnectable()) return;
+    // A scale already bonded to this ESP32 may advertise without the Timemore data
+    // (directed advertising to its bonded central), so its address alone is enough.
+    bool match = NimBLEDevice::isBonded(dev->getAddress());
+    for (uint8_t k = 0; !match && k < dev->getManufacturerDataCount(); k++) {
+      std::string m = dev->getManufacturerData(k);   // company ID (LE) + data
+      if (m.size() < 4 || (uint8_t)m[0] != 0xFF || (uint8_t)m[1] != 0xFF) continue;
+      uint8_t kind = m[2], model = m[3];
+      // kind 2 "global": not paired with anyone, any central may connect (the
+      //   brewscale app connects on it from its list);
+      // kind 1 "connectable": paired, looking for its central.
+      // While a scale is paired with a phone it stays silent to everyone else
+      // (bench, 2026-12-13): unpair it from the phone first.
+      match = (kind == 1 || kind == 2) && model >= 1 && model <= 3;   // 1 DOT, 2 Basic 3, 3 Espresso
+    }
+    if (!match) return;
     NimBLEDevice::getScan()->stop();
     scaleTarget = new NimBLEAdvertisedDevice(*dev);
   }
 };
 
 bool connectScale(NimBLEAdvertisedDevice* dev) {
+  Log.printf("Scale: connecting to %s (%s)\n", dev->getAddress().toString().c_str(),
+             dev->haveName() ? dev->getName().c_str() : "no name");
   scaleClient = NimBLEDevice::createClient();
-  if (!scaleClient->connect(dev)) return false;
-  NimBLERemoteService* svc = scaleClient->getService(SCALE_SERVICE_UUID);
-  if (!svc) return false;
-  NimBLERemoteCharacteristic* data = svc->getCharacteristic(SCALE_DATA_UUID);
-  scaleWriteChar = svc->getCharacteristic(SCALE_WRITE_UUID);
-  if (!data || !data->canNotify() || !scaleWriteChar) return false;
-  data->subscribe(true, scaleNotify);
+  if (!scaleClient->connect(dev)) {
+    Log.printf("Scale: connect failed (error %d)\n", scaleClient->getLastError());
+    return false;
+  }   // also exchanges MTU
+  NimBLERemoteService* svc = scaleClient->getService("FFF0");
+  if (!svc) { Log.println("Scale: service FFF0 not found"); return false; }
+  NimBLERemoteCharacteristic* notifyChar = svc->getCharacteristic("FFF1");
+  scaleWriteChar = svc->getCharacteristic("FFF2");
+  if (!notifyChar || !notifyChar->canNotify() || !scaleWriteChar) { Log.println("Scale: FFF1/FFF2 missing"); return false; }
+
+  scaleRxLen = 0;
+  scaleModelOk = false;
+  scaleUnitCode = 0;
+  scaleBattery = -1;
+  scaleModelName[0] = scaleDeviceName[0] = '\0';
+  // If the scale asks for pairing, NimBLE bonds (Just Works) and retries the CCCD write.
+  if (!notifyChar->subscribe(true, scaleNotify)) { Log.println("Scale: subscribe failed"); return false; }
+
+  vTaskDelay(pdMS_TO_TICKS(500));   // as the original app: 500 ms after notify is on
+  for (int attempt = 0; attempt < 2 && !scaleModelOk; attempt++) {
+    if (attempt == 0) {
+      scaleRead(SC_CMD_BATTERY);
+      scaleRead(SC_CMD_MODEL);
+      scaleRead(SC_CMD_UNIT);       // weight divisor
+      scaleRead(SC_CMD_NAME);
+      scaleRead(SC_CMD_FIRMWARE);
+    } else {
+      scaleRead(SC_CMD_MODEL);
+    }
+    unsigned long t0 = millis();
+    while (!scaleModelOk && millis() - t0 < SCALE_MODEL_TIMEOUT_MS && scaleClient->isConnected())
+      vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  if (!scaleModelOk) {
+    Log.printf("Scale: no valid model reply (got '%s')\n", scaleModelName);
+    return false;
+  }
+  Log.printf("Scale: ready, %s, battery %d%%, MTU %u, %s\n", scaleModelName, (int)scaleBattery,
+             scaleClient->getMTU(), NimBLEDevice::isBonded(dev->getAddress()) ? "bonded" : "not bonded");
   return true;
 }
 
@@ -848,6 +1020,7 @@ void scaleCleanup() {
   if (scaleClient) { NimBLEDevice::deleteClient(scaleClient); scaleClient = nullptr; }
   scaleWriteChar = nullptr;
   scaleConnected = false;
+  scaleModelOk = false;
   scaleWeight = 0;
 }
 
@@ -858,28 +1031,29 @@ void scaleTask(void* param) {
       if (connectScale(dev)) {
         scaleConnected = true;
         beepBuzzer(1, 200, 0);
-      } else scaleCleanup();
+      } else {
+        scaleCleanup();
+        vTaskDelay(pdMS_TO_TICKS(SCALE_RETRY_DELAY_MS));
+      }
       delete dev;
       scaleTarget = nullptr;
     }
     else if (!scaleConnected && !NimBLEDevice::getScan()->isScanning()) {
-      NimBLEDevice::getScan()->start(0, false);
+      if (!NimBLEDevice::getScan()->start(0, false)) Log.println("Scale: scan start FAILED");
     }
 
     if (scaleConnected && (!scaleClient || !scaleClient->isConnected())) {
+      Log.println("Scale: disconnected, searching again");
       scaleCleanup();
       beepBuzzer(3, 200, 200);
+      vTaskDelay(pdMS_TO_TICKS(SCALE_RETRY_DELAY_MS));
     }
 
     if (tareRequested) {
       tareRequested = false;
-      if (scaleConnected && scaleWriteChar) {
-        uint8_t cmd[20] = {0xAC, 0x40};
-        cmd[18] = 0xD2; cmd[19] = 0xD2;
-        scaleWriteChar->writeValue(cmd, sizeof(cmd), false);
-      }
+      if (scaleConnected && !scaleTare()) Log.println("Scale: tare write failed");
     }
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(50));   // short, so the shot-start tare goes out quickly
   }
 }
 /*
@@ -1039,11 +1213,21 @@ void setup() {
   
   // BLE scale START
   NimBLEDevice::init("");
+  NimBLEDevice::setMTU(247);                      // as the brewscale app
+  NimBLEDevice::setSecurityAuth(true, false, true); // bond, Just Works, if the scale asks
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
-  scan->setInterval(45);
-  scan->setWindow(15);
+  scan->setInterval(100);   // window == interval: listen all the time (Wi-Fi still
+  scan->setWindow(100);     // gets its share through coexistence), like a phone does
   scan->setActiveScan(true);
+  // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
+  // Duplicate filter off: otherwise each address is reported once per scan, and an
+  // advert seen while busy (or the scale's "global" advert before the connectable
+  // one) would hide every later one. Max results 0: report, don't keep a list that
+  // would grow for hours with phones' random addresses.
+  scan->setDuplicateFilter(0);
+  scan->setMaxResults(0);
   xTaskCreate(scaleTask, "scale", 6144, NULL, 1, NULL);
   // BLE scale END
 

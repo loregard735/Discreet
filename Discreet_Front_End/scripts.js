@@ -31,6 +31,8 @@ setInterval(async () => {
 
     // Live scale weight ("--" when the scale isn't connected)
     setText('weight', data.scaleOn ? data.weight.toFixed(1) + " g" : "--");
+    // Battery of the Bluetooth scale; the load cell has none, so the field is absent then
+    setText('scalebattery', data.scaleBattery >= 0 ? "(battery " + data.scaleBattery + "%)" : "");
 
     // Gauge
     gauge.set(parseFloat(data.pressure));

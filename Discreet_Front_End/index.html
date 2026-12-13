@@ -25,7 +25,9 @@
 		</div>
 
 		<h3>Shot Timer: <span id='actimelabel'>0</span> seconds</h3>
-		<h3>Weight: <span id="weight">--</span></h3>
+		<h3>Weight: <span id="weight">--</span> <span id="scalebattery" class="scale-battery"></span></h3>
+		<!-- btn-wide is defined by every theme; inline padding makes it compact -->
+		<button class="btn-wide" style="padding: 7px 22px; margin: 6px 0 4px;" onclick="adjust('tare', 0)">Tare</button>
 		<div class="control-row">
 		<div class="control-block">
 		<h3>Brew Temp:<span id='setpointlabel'>&deg;C</span></h3>
