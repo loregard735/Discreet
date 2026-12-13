@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Discreet</title>
+  <link rel="shortcut icon" href="/wall.png">
+  <!-- Standalone look, inspired by the brewscale app's brew screen. It does not
+       load global.css, so applying a theme (which overwrites global.css) leaves it alone. -->
+  <link rel="stylesheet" href="app.css">
+  <script src="shotchart.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <h1>Discreet</h1>
+      <div class="chips">
+        <span class="chip" id="sourceChip"><span class="dot" id="sourceDot"></span><span id="sourceText">--</span></span>
+        <span class="chip" id="batteryChip" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="16" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="20" y="10" width="2" height="4" rx="1" fill="currentColor"/><rect id="batteryFill" x="5" y="9" width="12" height="6" rx="1" fill="currentColor"/></svg>
+          <span id="batteryText">--</span>
+        </span>
+      </div>
+    </header>
+
+    <section class="notice" id="notice" hidden>
+      <span class="spinner" id="noticeSpinner"></span>
+      <span id="noticeText"></span>
+    </section>
+
+    <section class="hero" id="hero">
+      <div class="hero-label" id="heroLabel">PESO</div>
+      <div class="hero-value"><span id="weight">--</span><span class="unit">g</span></div>
+      <div class="hero-target">alvo <span id="target">--</span> g</div>
+      <div class="progress"><div id="progress"></div></div>
+    </section>
+
+    <section class="tiles">
+      <div class="tile"><div class="tile-label">Tempo</div><div class="tile-value"><span id="time">0</span><span class="unit">s</span></div></div>
+      <div class="tile"><div class="tile-label">Fluxo</div><div class="tile-value"><span id="flow">0.0</span><span class="unit">g/s</span></div></div>
+      <div class="tile"><div class="tile-label">Pressão</div><div class="tile-value"><span id="pressure">0.0</span><span class="unit">bar</span></div></div>
+      <div class="tile"><div class="tile-label">Temperatura</div><div class="tile-value"><span id="temp">--</span><span class="unit">°C</span></div></div>
+    </section>
+
+    <section class="actions">
+      <button class="tonal" id="tareBtn" onclick="adjust('tare', 0)" aria-label="Tara">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-4-4m4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Tara</span>
+      </button>
+      <button class="tonal" id="brewBtn" onclick="adjust('stopsteam', 0)" aria-label="Modo café">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9Zm12 1h1.5a2.5 2.5 0 0 1 0 5H16M8 3v3m4-3v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Café</span>
+      </button>
+      <button class="tonal" id="steamBtn" onclick="adjust('steam', 0)" aria-label="Modo vapor">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20c-2-3 2-5 0-8s2-5 0-8m5 16c-2-3 2-5 0-8s2-5 0-8m5 16c-2-3 2-5 0-8s2-5 0-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span>Vapor</span>
+      </button>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Extração</h2>
+        <div class="legend">
+          <span><i class="sw weight"></i>Peso (g)</span>
+          <span><i class="sw flow"></i>Fluxo (g/s)</span>
+        </div>
+      </div>
+      <canvas id="chart" height="220"></canvas>
+    </section>
+
+    <section class="card">
+      <h2>Receita</h2>
+      <div class="rows">
+        <div class="row"><span class="row-label">Temperatura</span><span class="row-value"><span id="setpoint">--</span> °C</span><button class="step" onclick="adjust('setpoint', -1)" aria-label="Diminuir temperatura">−</button><button class="step" onclick="adjust('setpoint', 1)" aria-label="Aumentar temperatura">+</button></div>
+        <div class="row"><span class="row-label">Pressão</span><span class="row-value"><span id="pressuresetpoint">--</span> bar</span><button class="step" onclick="adjust('pressuresetpoint', -1)" aria-label="Diminuir pressão">−</button><button class="step" onclick="adjust('pressuresetpoint', 1)" aria-label="Aumentar pressão">+</button></div>
+        <div class="row"><span class="row-label">Pré-infusão</span><span class="row-value"><span id="preinftime">--</span> s</span><button class="step" onclick="adjust('preinftime', -1)" aria-label="Diminuir pré-infusão">−</button><button class="step" onclick="adjust('preinftime', 1)" aria-label="Aumentar pré-infusão">+</button></div>
+        <div class="row"><span class="row-label">Pressão na pré-infusão</span><span class="row-value"><span id="prepressure">--</span> bar</span><button class="step" onclick="adjust('prepressure', -1)" aria-label="Diminuir pressão da pré-infusão">−</button><button class="step" onclick="adjust('prepressure', 1)" aria-label="Aumentar pressão da pré-infusão">+</button></div>
+        <div class="row"><span class="row-label">Peso alvo</span><span class="row-value"><span id="targetweight">--</span> g</span><button class="step" onclick="adjust('targetweight', -1)" aria-label="Diminuir peso alvo">−</button><button class="step" onclick="adjust('targetweight', 1)" aria-label="Aumentar peso alvo">+</button></div>
+        <div class="row"><span class="row-label">Bloom</span><span class="row-value"><span id="bloomtime">--</span> s</span><button class="step" onclick="adjust('bloomtime', -1)" aria-label="Diminuir bloom">−</button><button class="step" onclick="adjust('bloomtime', 1)" aria-label="Aumentar bloom">+</button></div>
+      </div>
+    </section>
+
+    <nav class="links">
+      <a href="/history.html">Histórico</a>
+      <a href="/index.html">Página clássica</a>
+      <a href="/config.html">Config</a>
+      <a href="/upload.html">Arquivos</a>
+      <a href="/log">Log</a>
+    </nav>
+  </main>
+</body>
+</html>

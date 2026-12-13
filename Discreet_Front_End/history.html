@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Discreet · Histórico</title>
+  <link rel="shortcut icon" href="/wall.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="shotchart.js" defer></script>
+  <script src="history.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <a class="back" href="/" id="back" aria-label="Voltar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+      <h1 id="title">Histórico</h1>
+      <span class="topbar-spacer"></span>
+    </header>
+
+    <section class="notice" id="notice" hidden><span id="noticeText"></span></section>
+
+    <!-- List of saved shots -->
+    <section class="shot-list" id="list"></section>
+
+    <!-- One shot -->
+    <section id="detail" hidden>
+      <div class="detail">
+        <div class="hero">
+          <div class="hero-label" id="dDate">--</div>
+          <div class="hero-value"><span id="dWeight">--</span><span class="unit">g</span></div>
+          <div class="hero-target">alvo <span id="dTarget">--</span> g</div>
+        </div>
+
+        <div class="tiles">
+          <div class="tile"><div class="tile-label">Tempo de bomba</div><div class="tile-value"><span id="dTime">--</span><span class="unit">s</span></div></div>
+          <div class="tile"><div class="tile-label">Fluxo médio</div><div class="tile-value"><span id="dFlow">--</span><span class="unit">g/s</span></div></div>
+          <div class="tile"><div class="tile-label">Pressão máx</div><div class="tile-value"><span id="dPressure">--</span><span class="unit">bar</span></div></div>
+          <div class="tile"><div class="tile-label">Temperatura</div><div class="tile-value"><span id="dTemp">--</span><span class="unit">°C</span></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Extração</h2>
+            <div class="legend">
+              <span><i class="sw weight"></i>Peso (g)</span>
+              <span><i class="sw flow"></i>Fluxo (g/s)</span>
+            </div>
+          </div>
+          <canvas id="chart" height="220"></canvas>
+        </div>
+
+        <div class="card">
+          <h2>Receita</h2>
+          <div class="rows" id="dRecipe"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

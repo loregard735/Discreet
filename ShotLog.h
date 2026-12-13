@@ -1,0 +1,175 @@
+#pragma once
+// Extraction history on the SD card.
+//
+// While a shot runs, loop() calls sample() every SAMPLE_MS; the samples stay in RAM
+// so the shot itself never waits on the SD card. When the shot ends, finish() marks
+// it ready and loop() calls saveIfPending(), which writes, in one go:
+//   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255]
+//   /shots/index.csv   one summary line per shot, read by history.html
+// Shot ids keep counting across reboots (NVS). Shots shorter than MIN_SHOT_MS
+// (a group flush) are not saved.
+
+#include <Arduino.h>
+#include <SD.h>
+#include <Preferences.h>
+#include <time.h>
+#include "WebLog.h"
+
+extern WebLog Log;
+
+struct ShotRecipe {
+  float brewTemp;      // C
+  int   pressure;      // bar
+  int   preinfusion;   // s
+  int   prePressure;   // bar
+  int   bloom;         // s
+  float targetWeight;  // g
+  float weightOffset;  // g
+};
+
+class ShotRecorder {
+public:
+  static const uint32_t SAMPLE_MS = 250;
+  static const uint16_t MAX_SAMPLES = 1200;   // 5 min at 4 Hz, ~24 KB
+  static const uint32_t MIN_SHOT_MS = 5000;
+
+  void start(const ShotRecipe &r) {
+    recipe = r;
+    count = 0;
+    lastSample = 0;
+    pumpStopMs = 0;
+    epoch = clockValid() ? time(nullptr) : 0;
+    recording = true;
+    pending = false;
+  }
+
+  // t_ms since the shot started; weight NAN when there is no scale, temp NAN on a probe fault
+  void sample(uint32_t t_ms, float weight, float pressure, float temp, int pump) {
+    if (!recording || count >= MAX_SAMPLES) return;
+    if (count && t_ms - lastSample < SAMPLE_MS) return;
+    lastSample = t_ms;
+    samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255)};
+  }
+
+  void pumpStopped(uint32_t t_ms) { if (recording && !pumpStopMs) pumpStopMs = t_ms; }
+
+  void finish(uint32_t t_ms) {
+    if (!recording) return;
+    recording = false;
+    durationMs = t_ms;
+    if (t_ms < MIN_SHOT_MS || count < 2) {
+      Log.printf("Shot: %.1f s, too short, not saved\n", t_ms / 1000.0);
+      return;
+    }
+    pending = true;
+  }
+
+  // Call from loop(); does nothing unless a finished shot is waiting.
+  void saveIfPending() {
+    if (!pending) return;
+    pending = false;
+    unsigned long t0 = millis();
+
+    if (!SD.exists("/shots") && !SD.mkdir("/shots")) {
+      Log.println("Shot: cannot create /shots on the SD card");
+      return;
+    }
+    Preferences prefs;
+    prefs.begin("shots", false);
+    uint32_t id = prefs.getUInt("next", 1);
+
+    char path[32];
+    snprintf(path, sizeof(path), "/shots/%lu.json", (unsigned long)id);
+    File f = SD.open(path, FILE_WRITE);
+    if (!f) {
+      Log.printf("Shot: cannot write %s\n", path);
+      prefs.end();
+      return;
+    }
+
+    float finalW = lastWeight(), peakP = 0;
+    for (uint16_t i = 0; i < count; i++) peakP = max(peakP, samples[i].pressure);
+
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"id\":%lu,\"epoch\":%lu,\"duration\":%.1f,\"pumpStop\":%.1f,\"weight\":",
+             (unsigned long)id, (unsigned long)epoch, durationMs / 1000.0, pumpStopMs / 1000.0);
+    f.print(buf);
+    printNum(f, finalW, 1);
+    snprintf(buf, sizeof(buf),
+             ",\"peakPressure\":%.1f,\"recipe\":{\"brewTemp\":%.0f,\"pressure\":%d,\"preinfusion\":%d,"
+             "\"prePressure\":%d,\"bloom\":%d,\"targetWeight\":%.0f,\"weightOffset\":%.0f},",
+             peakP, recipe.brewTemp, recipe.pressure, recipe.preinfusion, recipe.prePressure,
+             recipe.bloom, recipe.targetWeight, recipe.weightOffset);
+    f.print(buf);
+    f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\"],\"samples\":[");
+    for (uint16_t i = 0; i < count; i++) {
+      const Sample &s = samples[i];
+      f.print(i ? ",[" : "[");
+      f.print(s.t_ms / 1000.0, 2);
+      f.print(',');
+      printNum(f, s.weight, 1);
+      f.print(',');
+      f.print(s.pressure, 1);
+      f.print(',');
+      printNum(f, s.temp, 1);
+      f.print(',');
+      f.print(s.pump);
+      f.print(']');
+    }
+    f.print("]}\n");
+    f.close();
+
+    bool newIndex = !SD.exists("/shots/index.csv");   // size() of a file opened to append is not 0
+    File idx = SD.open("/shots/index.csv", FILE_APPEND);
+    if (idx) {
+      if (newIndex) idx.print("id,epoch,duration,weight,target,peakPressure,brewTemp\n");
+      snprintf(buf, sizeof(buf), "%lu,%lu,%.1f,", (unsigned long)id, (unsigned long)epoch, durationMs / 1000.0);
+      idx.print(buf);
+      if (!isnan(finalW)) idx.print(finalW, 1);   // empty field without a scale
+      snprintf(buf, sizeof(buf), ",%.0f,%.1f,%.0f\n", recipe.targetWeight, peakP, recipe.brewTemp);
+      idx.print(buf);
+      idx.close();
+    } else {
+      Log.println("Shot: cannot append /shots/index.csv");
+    }
+
+    prefs.putUInt("next", id + 1);
+    prefs.end();
+    Log.printf("Shot #%lu saved: %.1f s, %u samples, %lu ms to write\n",
+               (unsigned long)id, durationMs / 1000.0, count, millis() - t0);
+  }
+
+  bool isRecording() const { return recording; }
+
+  // The page sends the phone's clock (the machine has no RTC and no internet).
+  static void setClock(uint32_t epochSec) {
+    struct timeval tv = {(time_t)epochSec, 0};
+    settimeofday(&tv, nullptr);
+  }
+  static bool clockValid() { return time(nullptr) > 1700000000; }   // after Nov 2023
+
+private:
+  struct Sample {
+    uint32_t t_ms;
+    float weight, pressure, temp;
+    uint8_t pump;
+  };
+
+  Sample samples[MAX_SAMPLES];
+  uint16_t count = 0;
+  uint32_t lastSample = 0, durationMs = 0, pumpStopMs = 0;
+  time_t epoch = 0;
+  ShotRecipe recipe{};
+  bool recording = false;
+  volatile bool pending = false;
+
+  float lastWeight() const {
+    for (int i = count - 1; i >= 0; i--) if (!isnan(samples[i].weight)) return samples[i].weight;
+    return NAN;
+  }
+
+  static void printNum(Print &p, float v, int digits) {
+    if (isnan(v)) p.print("null"); else p.print(v, digits);
+  }
+};

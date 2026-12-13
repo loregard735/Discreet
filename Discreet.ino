@@ -21,6 +21,7 @@
 #endif
 #include "WebLog.h"
 #include "LogPage.h"
+#include "ShotLog.h"
 
 // ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
@@ -212,6 +213,7 @@ DimmableLight light(thyristorPin);
 #define DBG_INTERVAL 1000
 #endif
 WebLog Log;
+ShotRecorder shotRec;       // extraction history, see ShotLog.h
 uint32_t logBootId = 0;      // random per boot, lets the /log page notice a restart
 bool dbgStatusOn = SERIAL_DEBUG;
 bool probeFault = false;     // true while the thermocouple reading is rejected
@@ -628,7 +630,10 @@ void setupServerRoutes() {
   }, handleUpload);
 
   server.on("/", HTTP_GET, []() {
-    File file = SD.open("/index.html");
+    // app.html is the brew screen; the classic page stays at /index.html and is
+    // the fallback on a card that has no app.html.
+    File file = SD.open("/app.html");
+    if (!file) file = SD.open("/index.html");
     if (!file) {
       server.send(500, "text/plain", "File not found");
       return;
@@ -718,6 +723,27 @@ void setupServerRoutes() {
     server.send_P(200, "text/html", LOG_PAGE);
   });
   server.on("/logData", HTTP_GET, handleLogData);
+#if SHOT_TEST
+  // Bench only (-DSHOT_TEST=1): a synthetic 30 s shot through the real recorder.
+  server.on("/shotTest", HTTP_GET, []() {
+    shotRec.start({93, 9, 8, 3, 0, 36, 4});
+    for (uint32_t t = 0; t <= 30000; t += 250) {
+      float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
+      float p = t < 8000 ? 3.0f : 9.0f;
+      shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0);
+      if (t == 27000) shotRec.pumpStopped(t);
+    }
+    shotRec.finish(30000);
+    shotRec.saveIfPending();
+    server.send(200, "text/plain", "ok");
+  });
+#endif
+  // The pages send the phone's clock so saved shots get a date (no RTC, no internet).
+  server.on("/setTime", HTTP_GET, []() {
+    uint32_t epoch = strtoul(server.arg("epoch").c_str(), nullptr, 10);
+    if (epoch > 1700000000) ShotRecorder::setClock(epoch);
+    server.send(200, "text/plain", ShotRecorder::clockValid() ? "1" : "0");
+  });
   server.on("/logStatus", HTTP_GET, []() {
     dbgStatusOn = server.arg("on") == "1";
     Log.printf("[log] status line %s\n", dbgStatusOn ? "on" : "off");
@@ -1292,6 +1318,7 @@ void setup() {
 void loop() {
 
   wifiKeepAlive();
+  if (!acDetected) shotRec.saveIfPending();   // SD write after the shot, never during it
   ArduinoOTA.handle(); // Handle OTA updates
   server.handleClient();
   GetPressure();
@@ -1317,6 +1344,16 @@ void loop() {
       weightSource = scaleConnected ? 1 : (loadCellValid ? 2 : 0);   // <-- add
       scaleChecked = false;
       scaleFailed  = false;
+      shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
+                     bloomtime, (float)targetWeight, (float)weightOffset});
+    }
+
+    // Extraction history: until the lever is switched off, drips after the pump included
+    {
+      float w = weightSource == 1 ? (scaleConnected ? (float)scaleWeight : NAN)
+              : weightSource == 2 ? (loadCellValid ? (float)loadCellWeight : NAN) : NAN;
+      shotRec.sample(millis() - acDetectedTime, w, currentPressure,
+                     probeFault ? NAN : (float)(input - offset), pumppower);
     }
 
     
@@ -1388,6 +1425,7 @@ void loop() {
             if (scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
         weightReached = true;
         weightReachedTime = millis();   // <-- add
+        shotRec.pumpStopped(weightReachedTime - acDetectedTime);
         pumppower = 0;
         light.setBrightness(pumppower);
       }
@@ -1405,6 +1443,7 @@ void loop() {
     else offcount = 0;
 
     if (offcount >= 100) {
+      shotRec.finish(millis() - acDetectedTime);
       acDetected = false;
       shotStarted = false;
       pumpPowerSetPreinf = false;

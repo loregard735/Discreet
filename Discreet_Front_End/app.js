@@ -1,0 +1,127 @@
+// Brew screen in the style of the brewscale app. Polls /getValues like scripts.js
+// and draws the extraction (weight + flow) of the current shot on a canvas.
+
+const $ = (id) => document.getElementById(id);
+const fmt = (v, d) => (v == null || isNaN(v) ? '--' : Number(v).toFixed(d));
+
+// ---- Shot tracking -----------------------------------------------------------
+// The firmware has no "shot running" flag: actime counts up during a shot and
+// keeps its last value afterwards. A shot is running while actime moves; a new
+// one starts when actime goes back down (or leaves 0).
+const shot = { running: false, start: 0, lastActime: null, lastChange: 0, samples: [] };
+let flow = 0;           // g/s, smoothed
+let prevW = null, prevT = 0;
+
+function trackShot(d, now) {
+  const a = d.actime || 0;
+  if (shot.lastActime === null) {   // first poll: an old shot's time is not a new shot
+    shot.lastActime = a;
+    return;
+  }
+  if (a !== shot.lastActime) {
+    if (a > 0 && (!shot.running || a < shot.lastActime)) {   // shot started (or page opened mid-shot)
+      shot.samples = [];
+      shot.start = now - a * 1000;
+      flow = 0;
+    }
+    shot.running = a > 0;
+    shot.lastChange = now;
+    shot.lastActime = a;
+  } else if (shot.running && now - shot.lastChange > 1500) {
+    shot.running = false;
+  }
+}
+
+function trackFlow(w, now) {
+  if (prevW !== null && now > prevT) {
+    const inst = ((w - prevW) * 1000) / (now - prevT);
+    flow = flow * 0.8 + Math.max(inst, 0) * 0.2;
+  }
+  prevW = w; prevT = now;
+}
+
+// ---- Rendering ---------------------------------------------------------------
+function render(d) {
+  const ble = d.scaleBattery !== undefined;        // battery/name only come from the Bluetooth scale
+  const w = d.scaleOn ? d.weight : null;
+  const target = d.targetweight;
+
+  $('weight').textContent = fmt(w, 1);
+  $('target').textContent = fmt(target, 0);
+  $('progress').style.width = (w != null && target > 0 ? Math.min(Math.max(w / target, 0), 1) * 100 : 0) + '%';
+
+  const hero = $('hero');
+  const done = !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
+  hero.classList.toggle('running', shot.running);
+  hero.classList.toggle('done', done);
+  $('heroLabel').textContent = done ? 'NO ALVO' : 'PESO';
+
+  $('time').textContent = d.actime ?? 0;
+  $('time').parentElement.classList.toggle('accent', shot.running);
+  $('flow').textContent = fmt(w != null ? flow : null, 1);
+  $('pressure').textContent = fmt(d.pressure, 1);
+  $('temp').textContent = fmt(d.temp, 0);
+
+  // Top chips
+  $('sourceDot').classList.toggle('on', !!d.scaleOn);
+  $('sourceText').textContent = d.scaleOn ? ((ble && d.scaleName) || 'Balança') : 'Sem balança';
+  const bat = $('batteryChip');
+  bat.hidden = !ble;
+  if (ble) {
+    $('batteryText').textContent = d.scaleBattery + '%';
+    $('batteryFill').setAttribute('width', Math.max(1, 12 * d.scaleBattery / 100));
+    bat.classList.toggle('low', d.scaleBattery < 20);
+  }
+
+  // Notice while there is no weight
+  $('notice').hidden = !!d.scaleOn;
+  $('noticeText').textContent = 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
+
+  // Mode: the firmware swaps setpoint to the steam setpoint (well above any brew temp)
+  const steam = d.setpoint > 100;
+  $('brewBtn').classList.toggle('selected', !steam);
+  $('steamBtn').classList.toggle('selected', steam);
+
+  // Recipe
+  $('setpoint').textContent = fmt(d.setpoint, 0);
+  $('pressuresetpoint').textContent = d.pressuresetpoint;
+  $('preinftime').textContent = d.preinftime;
+  $('prepressure').textContent = d.prepressure;
+  $('targetweight').textContent = fmt(target, 0);
+  $('bloomtime').textContent = d.bloomtime;
+}
+
+// ---- Chart (shotchart.js) ------------------------------------------------------
+const drawChart = (target) => drawExtraction($('chart'), shot.samples, target);
+
+// ---- Polling -----------------------------------------------------------------
+let lastTarget = 0;
+
+async function poll() {
+  try {
+    const res = await fetch('/getValues', { cache: 'no-store' });
+    const d = await res.json();
+    const now = performance.now();
+    trackShot(d, now);
+    if (d.scaleOn) trackFlow(d.weight, now);
+    if (shot.running && d.scaleOn) shot.samples.push({ t: now - shot.start, g: d.weight, f: flow });
+    lastTarget = d.targetweight;
+    render(d);
+    drawChart(lastTarget);
+  } catch (err) {
+    console.error('Poll failed', err);
+  } finally {
+    setTimeout(poll, 250);
+  }
+}
+
+function adjust(variable, value) {
+  fetch(`/adjust?var=${variable}&val=${value}`).catch((err) => console.error('Adjust failed', err));
+}
+
+// The machine has no clock: give it the phone's, so saved shots get a date.
+fetch('/setTime?epoch=' + Math.floor(Date.now() / 1000)).catch(() => {});
+
+window.addEventListener('resize', () => drawChart(lastTarget));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart(lastTarget));
+poll();
