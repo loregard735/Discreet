@@ -787,12 +787,42 @@ void startWiFi(){
   } else {
     beepBuzzer(1,500,100);
     Log.println("WiFi Connected!");
-    WiFi.config(WiFi.localIP(), IPAddress(0,0,0,0), WiFi.subnetMask(), IPAddress(0,0,0,0));
-    Log.println("IP:  " + WiFi.localIP().toString());
-    Log.println("GW:  " + WiFi.gatewayIP().toString());
-    Log.println("DNS: " + WiFi.dnsIP().toString());  
+    wifiOnConnected();
   }
 
+}
+
+bool wifiUp = false;
+
+void wifiOnConnected() {
+  wifiUp = true;
+  WiFi.config(WiFi.localIP(), IPAddress(0,0,0,0), WiFi.subnetMask(), IPAddress(0,0,0,0));
+  Log.println("IP:  " + WiFi.localIP().toString());
+  Log.println("GW:  " + WiFi.gatewayIP().toString());
+  Log.println("DNS: " + WiFi.dnsIP().toString());
+}
+
+// startWiFi() tries once, at boot. If that fails (router slow to come up after a
+// power cut) or the link drops later, keep retrying from loop() without blocking it.
+void wifiKeepAlive() {
+  static unsigned long lastTry = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiUp) {
+      Log.println("WiFi reconnected");
+      wifiOnConnected();
+    }
+    return;
+  }
+  if (wifiUp) {
+    wifiUp = false;
+    lastTry = millis();   // give the core's own auto-reconnect a first go
+    Log.println("WiFi lost");
+  }
+  if (millis() - lastTry < 15000) return;
+  lastTry = millis();
+  Log.println("WiFi: retrying");
+  WiFi.disconnect();
+  WiFi.begin(ssid.c_str(), password.c_str());
 }
 
 void steam(){
@@ -1246,6 +1276,7 @@ void setup() {
 
 void loop() {
 
+  wifiKeepAlive();
   ArduinoOTA.handle(); // Handle OTA updates
   server.handleClient();
   GetPressure();
