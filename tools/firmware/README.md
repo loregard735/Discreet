@@ -24,6 +24,8 @@ node tools/firmware/build.mjs doctor    # what is installed
 | `setup` | Downloads `arduino-cli`, the ESP32 core and the libraries into the toolchain folder above |
 | `build` | Compiles the sketch for `esp32:esp32:esp32` (`min_spiffs` partitions), writes `.build/esp32/` |
 | `build -DSERIAL_DEBUG=1` | Same, with extra defines for the sketch (any `-DNAME[=value]`) |
+| `build -DLOAD_CELL=1` | Adds the HX711 load cell as a fallback weight source when no Bluetooth scale is connected (off by default) |
+| `build -DBUZZER_MUTE=1` | Silences the buzzer; every beep is still logged (bench debugging) |
 | `build -DNETWORK_FREQ_FIXED_50HZ` | Dimmer for 50 Hz mains. By default `build` adds `-DNETWORK_FREQ_FIXED_60HZ -DFILTER_INT_PERIOD`, see [Dimmer flags](#dimmer-flags) |
 | `build --verbose-logs` | Same, with the board option `DebugLevel=verbose` (chatty core/Wi-Fi/BLE logs on serial) |
 | `ports` | Lists connected boards (`arduino-cli board list`) |
@@ -115,7 +117,7 @@ respawns and re-grabs the port, so close that pane before flashing.
 | `esp32:esp32` | **2.0.17** | The sketch is written against the 2.x API; 3.x changed enough that a bump deserves its own pass |
 | `ArduinoJson` | **6.21.5** | `StaticJsonDocument` is the v6 API used throughout `Discreet.ino` |
 | `NimBLE-Arduino` | **2.5.2** | The sketch uses the 2.x API (`NimBLEScanCallbacks`, `setScanCallbacks`) |
-| `HX711 Arduino Library` | **0.7.5** | bogde's `HX711.h`, load cell |
+| `HX711 Arduino Library` | **0.7.5** | bogde's `HX711.h`, load cell; only built with `-DLOAD_CELL=1` |
 | `Dimmable Light for Arduino` | **1.6.0** | Dimmer + zero-cross |
 | `MAX6675 library` | **1.1.2** | Thermocouple |
 | `PID` | **1.2.0** | `PID_v1` by Brett Beauregard |

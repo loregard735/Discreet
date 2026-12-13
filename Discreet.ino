@@ -9,7 +9,16 @@
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <NimBLEDevice.h>
+// LOAD_CELL=1 builds the HX711 load cell under the drip tray as a fallback weight
+// source when no Bluetooth scale is connected. Off by default: the Bluetooth scale
+// is the only weight source and the HX711 library is not needed.
+//   build with -DLOAD_CELL=1
+#ifndef LOAD_CELL
+#define LOAD_CELL 0
+#endif
+#if LOAD_CELL
 #include <HX711.h>
+#endif
 #include "WebLog.h"
 #include "LogPage.h"
 
@@ -25,13 +34,17 @@ volatile bool tareRequested = false;
 volatile int  scaleBattery = -1;          // %, -1 = unknown
 char scaleDeviceName[32] = "";            // "TIMEMORE_Dot"
 
-// ===== Load cell (HX711) =====
+// ===== Load cell (HX711), see LOAD_CELL =====
+// The flags below exist in every build so the shot logic compiles unchanged;
+// without LOAD_CELL loadCellValid stays false and weightSource is never 2.
+#if LOAD_CELL
 HX711 loadCell;
+const float loadCellCalFactor = -642.9802;  // negative = your bench "-1 *" sign flip built in
+#endif
 volatile float loadCellWeight = 0;      // smoothed grams
 volatile bool loadCellValid  = false;  // true only while samples are arriving
 volatile bool loadCellTareRequested = false;
 int weightSource = 0;   // 0 = none, 1 = BLE scale, 2 = load cell (locked at shot start)
-const float loadCellCalFactor = -642.9802;  // negative = your bench "-1 *" sign flip built in
 
 #define RELAY_PIN 27
 const bool RELAY_ON = LOW;                 // change to HIGH if your module is active-high
@@ -1090,7 +1103,8 @@ void scaleTask(void* param) {
 Bluetooth Scale Intigration Code END
 */
 
-// ===== Load cell task (read-only for now) =====
+#if LOAD_CELL
+// ===== Load cell task =====
 void loadCellTask(void* param) {
   const float ALPHA = 0.2f;
   bool first = true;
@@ -1128,6 +1142,7 @@ void loadCellTask(void* param) {
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
+#endif  // LOAD_CELL
 
 // Returns the posted value for `key` if it is a number within lo..hi.
 // A missing key keeps the current value; anything out of range becomes `def`.
@@ -1261,11 +1276,11 @@ void setup() {
   xTaskCreate(scaleTask, "scale", 6144, NULL, 1, NULL);
   // BLE scale END
 
-  // Load cell START
+#if LOAD_CELL
   loadCell.begin(HX_DT, HX_SCK);
   loadCell.set_scale(loadCellCalFactor);
   xTaskCreatePinnedToCore(loadCellTask, "loadcell", 4096, NULL, 1, NULL, 0);
-  // Load cell END
+#endif
 
   printConfig();
 
