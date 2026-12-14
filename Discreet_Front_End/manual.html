@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Discreet · Pressão manual</title>
+  <link rel="shortcut icon" href="/wall.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="manual.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <a class="back" href="/" aria-label="Voltar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+      <h1>Pressão manual</h1>
+      <label class="switch" title="Modo manual">
+        <input type="checkbox" id="manualOn" role="switch" aria-label="Modo manual">
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+    </header>
+
+    <section class="notice" id="notice">
+      <span id="noticeText">Ligue o modo manual: a próxima extração segue o dial.</span>
+    </section>
+
+    <section class="tiles tiles-3">
+      <div class="tile"><div class="tile-label">Pressão</div><div class="tile-value accent"><span id="pressure">0.0</span><span class="unit">bar</span></div></div>
+      <div class="tile"><div class="tile-label">Peso</div><div class="tile-value"><span id="weight">--</span><span class="unit">g</span></div></div>
+      <div class="tile"><div class="tile-label">Tempo</div><div class="tile-value"><span id="time">0.0</span><span class="unit">s</span></div></div>
+    </section>
+
+    <section class="card dial-card">
+      <div class="dial" id="dial" tabindex="0" role="slider" aria-label="Pressão alvo"
+           aria-valuemin="0" aria-valuemax="9" aria-valuenow="0">
+        <svg viewBox="0 0 320 190" aria-hidden="true">
+          <g id="ticks"></g>
+          <path class="dial-track" d="M 30 170 A 130 130 0 0 1 290 170"/>
+          <path class="dial-fill" id="dialFill" d="M 30 170 A 130 130 0 0 1 290 170"/>
+          <circle class="dial-measured" id="measured" r="6" cx="30" cy="170"/>
+          <circle class="dial-knob" id="knob" r="15" cx="30" cy="170"/>
+        </svg>
+        <div class="dial-center">
+          <div class="dial-value"><span id="setValue">0.0</span><span class="unit">bar</span></div>
+          <div class="dial-sub">alvo</div>
+        </div>
+      </div>
+      <div class="dial-steps">
+        <button class="step" id="minus" aria-label="Menos 0,1 bar">−</button>
+        <span class="dial-hint">Gire o dial · ±0,1 bar nos botões</span>
+        <button class="step" id="plus" aria-label="Mais 0,1 bar">+</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
