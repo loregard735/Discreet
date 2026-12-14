@@ -210,14 +210,6 @@ prof::PumpCtl profilePump;
 prof::FlowMeter profileFlow;
 unsigned long lastProfileTick = 0;
 
-// ===== Manual ("analog") pressure: manual.html =====
-// While on, the pressure of a shot is whatever the dial on manual.html says, moved
-// live during the shot; it replaces the recipe and any profile. The weight cut-off
-// still ends the shot. Not saved: every boot starts with it off.
-bool manualOn = false;
-float manualBar = 9;           // 0-9 bar; set from the recipe's pressure at boot
-const float MANUAL_MAX_BAR = 9;
-
 // ===== Serial diagnostics =====
 // Everything goes through `Log` (WebLog.h): the UART as before, plus a RAM buffer
 // shown at http://discreet.local/log, so the assembled machine can be debugged
@@ -506,7 +498,7 @@ void handleTemp() {
 
 void handleGetValues() {
   
-  StaticJsonDocument<768> doc;
+  StaticJsonDocument<512> doc;
   doc["setpoint"] = int(setpoint - offset);
   doc["preinftime"] = preinftime;
   doc["bloomtime"] = bloomtime;
@@ -536,11 +528,6 @@ void handleGetValues() {
   doc["weightoffset"] = weightOffset;
   doc["prepressure"] = PrePressureSetpoint;
   doc["profile"] = profileOn ? activeProfile.name : "";
-  doc["manual"] = manualOn;
-  doc["manualBar"] = manualBar;
-  doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
-  doc["running"] = acDetected && !weightReached;
-  doc["pressureTarget"] = acDetected && (manualOn || profileOn) ? profilePump.pressureTarget() : (float)PressureTarget;
   if (profileOn) {
     doc["profileTarget"] = shotTarget();
     doc["phases"] = activeProfile.nPhases;
@@ -811,27 +798,6 @@ void handleSelectProfile() {
   server.send(200, "text/plain", "OK");
 }
 
-// GET /manual?on=1|0&bar=6.5 -> {"on":true,"bar":6.5}
-// `bar` moves the dial at any time, during a shot too; `on` only between shots.
-void handleManual() {
-  sendCors();
-  if (server.hasArg("on")) {
-    bool on = server.arg("on") == "1";
-    if (on != manualOn) {
-      if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
-      manualOn = on;
-      Log.printf("[manual] %s\n", on ? "on" : "off");
-    }
-  }
-  if (server.hasArg("bar")) {
-    float b = server.arg("bar").toFloat();
-    if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
-  }
-  char out[48];
-  snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
-  server.send(200, "application/json", out);
-}
-
 void setupServerRoutes() {
 
   server.on("/upload", HTTP_POST, []() {
@@ -936,7 +902,6 @@ void setupServerRoutes() {
   server.on("/saveProfiles", HTTP_POST, handleSaveProfiles);
   server.on("/saveProfiles", HTTP_OPTIONS, handleCorsPreflight);
   server.on("/selectProfile", HTTP_GET, handleSelectProfile);
-  server.on("/manual", HTTP_GET, handleManual);
 
   server.on("/applyTheme", HTTP_GET, handleApplyTheme);
   server.on("/getCurrentTheme", HTTP_GET, getCurrentTheme);
@@ -1455,10 +1420,10 @@ void debugStatus() {
   lastDbgTime = now;
   Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%.1f bar pump %d | shot %d %.1fs | w %.1f g src %d",
                 input, setpoint, output, probeFault ? " PROBE FAULT" : "",
-                currentPressure, (profileOn || manualOn) ? profilePump.pressureTarget() : (float)PressureTarget, pumppower,
+                currentPressure, profileOn ? profilePump.pressureTarget() : (float)PressureTarget, pumppower,
                 acDetected, elapsedTime / 1000.0,
                 weightSource == 2 ? loadCellWeight : scaleWeight, weightSource);
-  if (profileOn && !manualOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
+  if (profileOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
   Log.printf(" | heap %u\n", ESP.getFreeHeap());
 }
 
@@ -1491,7 +1456,7 @@ void stopPump() {
 
 // The target weight of this shot: the profile's, or the brew screen's.
 double shotTarget() {
-  return profileOn && !manualOn && !isnan(activeProfile.targetWeight) ? activeProfile.targetWeight : targetWeight;
+  return profileOn && !isnan(activeProfile.targetWeight) ? activeProfile.targetWeight : targetWeight;
 }
 
 // What the profile sees. Weight (and so flow) only once the scale passed its zero check.
@@ -1545,24 +1510,6 @@ void runProfile() {
   light.setBrightness(pumppower);
 }
 
-// Manual pressure: the same pressure loop as a profile phase, its target the dial.
-void startManualShot() {
-  profilePump.reset();
-  profileFlow.reset();
-  lastProfileTick = 0;
-  Log.printf("[manual] shot starts at %.1f bar\n", manualBar);
-}
-
-void runManual() {
-  unsigned long now = millis();
-  if (now - lastProfileTick < prof::PumpCtl::PERIOD_MS) return;
-  lastProfileTick = now;
-  prof::Sensors s = profileSensors();
-  prof::Command c{prof::CTRL_PRESSURE, manualBar, NAN, 0, false};
-  pumppower = profilePump.update(c, s);
-  light.setBrightness(pumppower);
-}
-
 void setup() {
   digitalWrite(RELAY_PIN, !RELAY_ON);
   pinMode(RELAY_PIN, OUTPUT);
@@ -1582,7 +1529,6 @@ void setup() {
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();
   if (profileWanted.length()) selectProfile(profileWanted);
-  manualBar = constrain((float)pressuresetpoint, 0.0f, MANUAL_MAX_BAR);
  
   // OTA Setup
   ArduinoOTA.setHostname("Discreet"); // Set a unique hostname
@@ -1681,11 +1627,9 @@ void loop() {
       scaleFailed  = false;
       ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
                    bloomtime, (float)shotTarget(), (float)weightOffset};
-      if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
-      else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
+      if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
       shotRec.start(r);
-      if (manualOn) startManualShot();
-      else if (profileOn) startProfileShot();
+      if (profileOn) startProfileShot();
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
@@ -1721,13 +1665,8 @@ void loop() {
         }
       }
 
-      // --- MANUAL: the dial on manual.html sets the pressure ---
-      if (manualOn) {
-        runManual();
-      }
-
       // --- PROFILE: its phases instead of the classic recipe ---
-      else if (profileOn) {
+      if (profileOn) {
         runProfile();
       }
 
