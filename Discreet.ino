@@ -1587,6 +1587,11 @@ void setup() {
   // OTA Setup
   ArduinoOTA.setHostname("Discreet"); // Set a unique hostname
   ArduinoOTA.setPassword("discreet"); // Optional: Set a password for security
+  // loop() is blocked while the image arrives, so runPID() cannot switch the SSR off.
+  ArduinoOTA.onStart([]() {
+    digitalWrite(SSR_PIN, LOW);
+    Log.println("[ota] update started, heater off");
+  });
   ArduinoOTA.begin(); // Start OTA service
 
   // === Web Routes ===
