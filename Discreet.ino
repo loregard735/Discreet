@@ -24,6 +24,7 @@
 #include "ShotLog.h"
 #include "ProfileEngine.h"
 #include "ProfileStore.h"
+#include "MdnsAnnounce.h"
 
 // ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
@@ -1044,6 +1045,7 @@ void loadSDConfig() {
 
 void startWiFi(){
 
+  WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -1066,6 +1068,7 @@ void startWiFi(){
 }
 
 bool wifiUp = false;
+const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
 
 void startMDNS() {
   if (MDNS.begin("discreet")) {
@@ -1078,7 +1081,8 @@ void startMDNS() {
 
 void wifiOnConnected() {
   wifiUp = true;
-  WiFi.config(WiFi.localIP(), IPAddress(0,0,0,0), WiFi.subnetMask(), IPAddress(0,0,0,0));
+  // Keep DHCP running: WiFi.config() with this same address releases the lease, and the
+  // router then gives the board's IP to another device.
   Log.println("IP:  " + WiFi.localIP().toString());
   Log.println("GW:  " + WiFi.gatewayIP().toString());
   Log.println("DNS: " + WiFi.dnsIP().toString());
@@ -1088,6 +1092,7 @@ void wifiOnConnected() {
 // power cut) or the link drops later, keep retrying from loop() without blocking it.
 void wifiKeepAlive() {
   static unsigned long lastTry = 0;
+  static unsigned long lastAnnounce = 0;
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiUp) {
       Log.println("WiFi reconnected");
@@ -1096,6 +1101,10 @@ void wifiKeepAlive() {
       // longer the multicast ones, so discreet.local stops resolving: restart it.
       MDNS.end();
       startMDNS();
+    }
+    if (millis() - lastAnnounce >= MDNS_ANNOUNCE_MS) {
+      lastAnnounce = millis();
+      mdnsAnnounce();
     }
     return;
   }
@@ -1346,7 +1355,6 @@ void scaleTask(void* param) {
       NimBLEAdvertisedDevice* dev = scaleTarget;
       if (connectScale(dev)) {
         scaleConnected = true;
-        beepBuzzer(1, 200, 0);
       } else {
         scaleCleanup();
         vTaskDelay(pdMS_TO_TICKS(SCALE_RETRY_DELAY_MS));
@@ -1361,7 +1369,6 @@ void scaleTask(void* param) {
     if (scaleConnected && (!scaleClient || !scaleClient->isConnected())) {
       Log.println("Scale: disconnected, searching again");
       scaleCleanup();
-      beepBuzzer(3, 200, 200);
       vTaskDelay(pdMS_TO_TICKS(SCALE_RETRY_DELAY_MS));
     }
 
