@@ -120,9 +120,8 @@ Flow and volume come from the scale (g ≈ ml): flow reads 0 until coffee drips.
 
 ### Opening the editor
 
-The editor is **not** on the SD card and not on the web: it is a single file,
-[profile-editor/index.html](profile-editor/index.html), opened in a browser
-(until there is an app).
+The editor is a single file, [profile-editor/index.html](profile-editor/index.html).
+It is not in the SD card's files: open it in a browser or upload it yourself.
 
 - **On the PC:** open the file in a browser (double-click it, or drag it into a
   window). The box at the top holds the machine's address, `discreet.local` (use
@@ -131,9 +130,11 @@ The editor is **not** on the SD card and not on the web: it is a single file,
   The file only exists while the checkout is on a branch that has it: from `main`,
   before the merge, take it from the branch instead:
   `git show shot-profiles:profile-editor/index.html > ~/discreet-profiles.html`
-- **On a phone:** copy the file as `profiles.html` (not `index.html`, that name is
-  the classic page) and upload it on the *Arquivos* page (`/upload.html`); it is
-  then at `http://discreet.local/profiles.html`.
+- **From the machine (and the Android app's *Profiles* tab):** copy the file as
+  `profiles.html` (not `index.html`, that name is the classic page) and upload it on
+  the *Arquivos* page (`/upload.html`); it is then at `/profiles.html` on the
+  machine's address. Opened that way it always talks to that machine, and loads its
+  profiles unless this browser has edits not sent yet.
 - **Not from an `https://` host** (GitHub Pages and the like): the browser blocks
   an https page from calling the machine's `http://`. Only *Abrir JSON* / *Baixar
   JSON* would work, with the file uploaded by hand as `/profiles.json`.
