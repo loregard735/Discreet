@@ -1,3 +1,5 @@
 # ESP32 toolchain and build output (see tools/firmware/)
 .tools/
 .build/
+
+docs/
