@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <NimBLEDevice.h>
+#include <esp_task_wdt.h>
 // LOAD_CELL=1 builds the HX711 load cell under the drip tray as a fallback weight
 // source when no Bluetooth scale is connected. Off by default: the Bluetooth scale
 // is the only weight source and the HX711 library is not needed.
@@ -53,8 +54,9 @@ volatile bool loadCellTareRequested = false;
 int weightSource = 0;   // 0 = none, 1 = BLE scale, 2 = load cell (locked at shot start)
 
 #define RELAY_PIN 27
-const bool RELAY_ON = LOW;                 // change to HIGH if your module is active-high
+const bool RELAY_ON = HIGH;
 const unsigned long VALVE_DELAY_MS = 100;  // pump off -> valve fires
+const uint32_t LOOP_WDT_S = 10;
 bool relayState = false;
 unsigned long weightReachedTime = 0;
 
@@ -1370,9 +1372,11 @@ void setup() {
   ArduinoOTA.setPassword("discreet"); // Optional: Set a password for security
   // loop() is blocked while the image arrives, so runPID() cannot switch the SSR off.
   ArduinoOTA.onStart([]() {
+    disableLoopWDT();
     digitalWrite(SSR_PIN, LOW);
     Log.println("[ota] update started, heater off");
   });
+  ArduinoOTA.onError([](ota_error_t) { enableLoopWDT(); });
   ArduinoOTA.begin(); // Start OTA service
 
   // === Web Routes ===
@@ -1433,6 +1437,12 @@ void setup() {
   delay(2000); //delay before anything starts happening.
   //setpoint = 10; // OVERIDE FOR DEVELOPMENT
 
+  rebootIfLoopStallsSoHeaterCannotStayOn();
+}
+
+void rebootIfLoopStallsSoHeaterCannotStayOn() {
+  esp_task_wdt_init(LOOP_WDT_S, true);
+  enableLoopWDT();   // the core feeds it before every loop()
 }
 
 void loop() {
