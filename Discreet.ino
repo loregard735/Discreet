@@ -25,6 +25,7 @@
 #include "ShotLog.h"
 #include "MdnsAnnounce.h"
 #include "WeightArm.h"
+#include "LeverOffSinceBoot.h"
 
 // ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
@@ -194,6 +195,8 @@ int offset = 9; // Due to probe location. If you ask for 100 you will get 91, tu
 int preinftime = 8;
 
 bool acDetected = false;
+LeverOffSinceBoot leverOffSinceBoot;
+bool leverOnAtBootLogged = false;
 bool PIDonly = false;
 bool shotStarted = false;
 bool pumpPowerSetPreinf = false;
@@ -1458,7 +1461,12 @@ void loop() {
   debugStatus();
 
   // AC detection
-  if (digitalRead(syncPin) == LOW && !acDetected && !PIDonly) {
+  bool leverAllowsShot = leverOffSinceBoot.allowsShot(digitalRead(syncPin));
+  if (leverOffSinceBoot.leverWasOnAtBoot() && !leverOnAtBootLogged) {
+    leverOnAtBootLogged = true;
+    Log.println("[shot] lever on at boot: no shot until it is switched off");
+  }
+  if (leverAllowsShot && !acDetected && !PIDonly) {
     acDetectedTime = millis();
     acDetected = true;
   }
@@ -1584,7 +1592,7 @@ void loop() {
     if (digitalRead(syncPin) == HIGH) offcount++;
     else offcount = 0;
 
-    if (offcount >= 100) {
+    if (offcount >= LeverOffSinceBoot::OFF_READS) {
       shotRec.finish(millis() - acDetectedTime);
       acDetected = false;
       shotStarted = false;
