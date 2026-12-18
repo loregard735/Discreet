@@ -9,5 +9,7 @@
 	"weightOffset": 4,
 	"offset": 9,
 	"steamSetpoint": 135,
-	"PIDonly": false
+	"PIDonly": false,
+	"weightStop": true,
+	"bleScale": true
 }

@@ -41,6 +41,12 @@ function loadConfig() {
       document.getElementById("PIDonly").checked =
         data.PIDonly || false;
 
+      document.getElementById("weightStop").checked =
+        data.weightStop ?? true;
+
+      document.getElementById("bleScale").checked =
+        data.bleScale ?? true;
+
     })
     .catch(error => {
       console.log("Config load failed:", error);
@@ -89,7 +95,11 @@ function saveConfig() {
       document.getElementById("steamSetpoint").value
     ),
 
-    PIDonly: document.getElementById("PIDonly").checked
+    PIDonly: document.getElementById("PIDonly").checked,
+
+    weightStop: document.getElementById("weightStop").checked,
+
+    bleScale: document.getElementById("bleScale").checked
 
   };
 

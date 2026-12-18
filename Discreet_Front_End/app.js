@@ -45,13 +45,14 @@ function render(d) {
   const ble = d.scaleBattery !== undefined;        // battery/name only come from the Bluetooth scale
   const w = d.scaleOn ? d.weight : null;
   const target = d.targetweight;
+  const weightStop = d.weightStop !== false;   // older firmware has no switch
 
   $('weight').textContent = fmt(w, 1);
   $('target').textContent = fmt(target, 0);
   $('progress').style.width = (w != null && target > 0 ? Math.min(Math.max(w / target, 0), 1) * 100 : 0) + '%';
 
   const hero = $('hero');
-  const done = !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
+  const done = weightStop && !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
   hero.classList.toggle('running', shot.running);
   hero.classList.toggle('done', done);
   $('heroLabel').textContent = done ? 'NO ALVO' : 'PESO';
@@ -73,8 +74,11 @@ function render(d) {
     bat.classList.toggle('low', d.scaleBattery < 20);
   }
 
+  $('targetRow').hidden = !weightStop;
+  $('heroTarget').hidden = !weightStop;
+
   // Notice while there is no weight
-  $('notice').hidden = !!d.scaleOn;
+  $('notice').hidden = !!d.scaleOn || d.bleScale === false;
   $('noticeText').textContent = 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
 
   // Mode: the firmware swaps setpoint to the steam setpoint (well above any brew temp)

@@ -64,7 +64,11 @@ bool scaleFailed  = false;                   // true = failed, scale ignored thi
 // Shot weight cutoff
 double targetWeight = 36;     // g in the cup at the end of the shot
 double weightOffset = 4;      // g of residual flow after the pump stops
+const double TARGET_WEIGHT_MAX = 300;
 bool weightReached = false;
+
+volatile bool bleScaleOn = true;
+bool weightStopOn = true;
 
 // Wi-Fi Variables
 String ssid;
@@ -416,7 +420,7 @@ void handleAdjust() {
     pumppower = basePumpPowerForSetpoint(pressuresetpoint);
   }
   else if (var == "targetweight") {
-    targetWeight = constrain(next(targetWeight), 0, 100);
+    targetWeight = constrain(next(targetWeight), 0, TARGET_WEIGHT_MAX);
   }
   else if (var == "weightoffset") {
     weightOffset = constrain(next(weightOffset), 0, 20);
@@ -514,6 +518,8 @@ void handleGetValues() {
   doc["targetweight"] = targetWeight;
   doc["weightoffset"] = weightOffset;
   doc["prepressure"] = PrePressureSetpoint;
+  doc["bleScale"] = (bool)bleScaleOn;
+  doc["weightStop"] = weightStopOn;
 
   // Use a buffer to generate the JSON, then send it
   String response;
@@ -731,7 +737,7 @@ void setupServerRoutes() {
     float newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
     float newKi      = cfgValue(doc, "Ki",            0, 200,   3, Ki, fixed);
     float newKd      = cfgValue(doc, "Kd",            0, 200,  40, Kd, fixed);
-    float newTarget  = cfgValue(doc, "targetWeight",  0, 100,  36, targetWeight, fixed);
+    float newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
     float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
     float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
     float newSteam   = cfgValue(doc, "steamSetpoint", 120, 150, 135, steamSetpoint - offset, fixed);
@@ -768,6 +774,8 @@ void setupServerRoutes() {
     setpointBoot  = setpoint;   // otherwise leaving steam mode went back to the old one
     steamSetpoint = newSteam + offset;
     PIDonly       = doc["PIDonly"] | PIDonly;
+    bleScaleOn    = doc["bleScale"] | true;
+    weightStopOn  = doc["weightStop"] | true;
 
     Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
 
@@ -848,10 +856,12 @@ void loadSDConfig() {
     Kd = doc["Kd"] | Kd;
     setpoint = doc["setpoint"] | setpoint;
     offset = doc["offset"] | offset;
-    targetWeight = doc["targetWeight"] | targetWeight; 
+    targetWeight = constrain((double)(doc["targetWeight"] | targetWeight), 0.0, TARGET_WEIGHT_MAX);
     weightOffset = doc["weightOffset"] | weightOffset; 
     steamSetpoint = doc["steamSetpoint"] | steamSetpoint;
     PIDonly = doc["PIDonly"] | PIDonly;
+    bleScaleOn = doc["bleScale"] | true;
+    weightStopOn = doc["weightStop"] | true;
     // Recipe saved from the brew screen (saveRecipeIfChanged)
     pressuresetpoint    = constrain((int)(doc["pressure"]    | pressuresetpoint), 3, 13);
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
@@ -1108,7 +1118,7 @@ void scaleNotify(NimBLERemoteCharacteristic* c, uint8_t* d, size_t len, bool isN
 
 class ScaleScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* dev) override {
-    if (scaleTarget || scaleConnected) return;
+    if (!bleScaleOn || scaleTarget || scaleConnected) return;
     if (!dev->isConnectable()) return;
     // A scale already bonded to this ESP32 may advertise without the Timemore data
     // (directed advertising to its bonded central), so its address alone is enough.
@@ -1186,6 +1196,17 @@ void scaleCleanup() {
 
 void scaleTask(void* param) {
   for (;;) {
+    if (!bleScaleOn) {
+      if (NimBLEDevice::getScan()->isScanning()) NimBLEDevice::getScan()->stop();
+      if (scaleTarget) { delete scaleTarget; scaleTarget = nullptr; }
+      if (scaleConnected || scaleClient) {
+        Log.println("Scale: Bluetooth scale disabled in config");
+        scaleCleanup();
+      }
+      tareRequested = false;
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
     if (scaleTarget) {
       NimBLEAdvertisedDevice* dev = scaleTarget;
       if (connectScale(dev)) {
@@ -1278,8 +1299,9 @@ static float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
 // rather than from config.json.
 void printConfig() {
   Log.printf("[cfg] config.json %s\n", configLoaded ? "loaded" : "NOT loaded, using built-in defaults");
-  Log.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d\n",
-                setpoint - offset, setpoint, offset, steamSetpoint - offset, PIDonly);
+  Log.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d | bleScale=%d | weightStop=%d\n",
+                setpoint - offset, setpoint, offset, steamSetpoint - offset, PIDonly,
+                (int)bleScaleOn, (int)weightStopOn);
   Log.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
                 myPID.GetKp(), myPID.GetKi(), myPID.GetKd(), Kp, Ki, Kd);
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
@@ -1434,7 +1456,7 @@ void loop() {
       tareRequested = true;
       loadCellTareRequested = true;
       preinftime = (bloomtime > 0 && preinftime < 5) ? 8 : preinftime;
-      weightSource = scaleConnected ? 1 : (loadCellValid ? 2 : 0);   // <-- add
+      weightSource = (bleScaleOn && scaleConnected) ? 1 : (loadCellValid ? 2 : 0);
       scaleChecked = false;
       scaleFailed  = false;
       shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
@@ -1515,7 +1537,7 @@ void loop() {
       }
     
       float activeWeight = (weightSource == 1) ? scaleWeight : loadCellWeight;
-            if (scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
+            if (weightStopOn && scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
         weightReached = true;
         weightReachedTime = millis();   // <-- add
         shotRec.pumpStopped(weightReachedTime - acDetectedTime);

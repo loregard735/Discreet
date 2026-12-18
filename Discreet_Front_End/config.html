@@ -55,13 +55,20 @@
 	<h3>Lower this untill if youre hitting theral cut off</h3><br>
 	
 	<label for="targetweight">Target Weight (g)</label><br>
-    <input id="targetweight" type="number" step="1">
+    <input id="targetweight" type="number" step="1" min="0" max="300">
 	<h3>Grams of Coffee requested.</h3><br>
 	
 	<label for="weightOffset">Weight Offset (g)</label><br>
     <input id="weightOffset" type="number" step="1">
 	<h3>Grams of residual flow after the pump stops. Raise it if shots finish over target.</h3><br>
 	
+    <label for="weightStop">Stop the shot at the target weight</label>
+    <input id="weightStop" type="checkbox"><br><br>
+
+    <label for="bleScale">Bluetooth scale</label>
+    <input id="bleScale" type="checkbox">
+	<h3>Off: the machine stops searching for the scale.</h3><br>
+
     <label for="PIDonly">PID-Only Mode</label>
     <input id="PIDonly" type="checkbox"><br><br>
     
