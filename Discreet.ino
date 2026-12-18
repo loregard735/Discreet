@@ -23,6 +23,7 @@
 #include "LogPage.h"
 #include "ShotLog.h"
 #include "MdnsAnnounce.h"
+#include "WeightArm.h"
 
 // ===== BLE Scale Variables (Timemore, see "BLE Scale" section) =====
 
@@ -34,6 +35,9 @@ volatile float scaleWeight = 0;
 volatile bool scaleConnected = false;
 volatile bool tareRequested = false;
 volatile int  scaleBattery = -1;          // %, -1 = unknown
+volatile uint32_t scaleReadings = 0;
+volatile uint32_t scaleTareAcks = 0;
+volatile uint32_t scaleReadingsAtAck = 0;
 char scaleDeviceName[32] = "";            // "TIMEMORE_Dot"
 
 // ===== Load cell (HX711), see LOAD_CELL =====
@@ -54,12 +58,8 @@ const unsigned long VALVE_DELAY_MS = 100;  // pump off -> valve fires
 bool relayState = false;
 unsigned long weightReachedTime = 0;
 
-// ===== Scale zero check at shot start =====
-const unsigned long SCALE_SETTLE_MS = 500;   // wait for the tare to take effect
-const unsigned long SCALE_CHECK_MS  = 1000;  // must stay at zero for this long
-const float         SCALE_ZERO_TOL  = 1.0;   // grams that count as "zero"
-bool scaleChecked = false;                   // true = passed, weight cut-off allowed
-bool scaleFailed  = false;                   // true = failed, scale ignored this shot
+WeightArm weightArm;
+uint32_t tareAcksAtStart = 0;
 
 // Shot weight cutoff
 double targetWeight = 36;     // g in the cup at the end of the shot
@@ -1055,7 +1055,12 @@ static void scaleCopyText(char* dst, size_t cap, const uint8_t* p, size_t n) {
 // Runs on the NimBLE host task (notify callback).
 static void scaleHandleFrame(uint8_t type, uint8_t cmd, const uint8_t* p, uint16_t n) {
   if (type == 0x03) {   // write ack
-    Log.printf("Scale: ack cmd 0x%02X %s\n", cmd, (n && p[0] == 1) ? "ok" : "FAILED");
+    bool ok = n && p[0] == 1;
+    Log.printf("Scale: ack cmd 0x%02X %s\n", cmd, ok ? "ok" : "FAILED");
+    if (cmd == SC_CMD_TARE && ok) {
+      scaleReadingsAtAck = scaleReadings;
+      scaleTareAcks++;
+    }
     return;
   }
   switch (cmd) {
@@ -1063,6 +1068,7 @@ static void scaleHandleFrame(uint8_t type, uint8_t cmd, const uint8_t* p, uint16
       if (n >= 8) {   // i32 BE weight, i16 BE flow, u16 BE timer, [u8 overload]
         int32_t raw = (int32_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]);
         scaleWeight = raw / (scaleUnitCode == 1 ? 100.0f : 10.0f);
+        scaleReadings++;
       }
       break;
     case SC_CMD_BATTERY:
@@ -1457,16 +1463,16 @@ void loop() {
       loadCellTareRequested = true;
       preinftime = (bloomtime > 0 && preinftime < 5) ? 8 : preinftime;
       weightSource = (bleScaleOn && scaleConnected) ? 1 : (loadCellValid ? 2 : 0);
-      scaleChecked = false;
-      scaleFailed  = false;
+      tareAcksAtStart = scaleTareAcks;
+      weightArm.start(millis(), weightSource == 1 ? (float)scaleWeight : (float)loadCellWeight);
       shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
                      bloomtime, (float)targetWeight, (float)weightOffset});
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
     {
-      float w = weightSource == 1 ? (scaleConnected ? (float)scaleWeight : NAN)
-              : weightSource == 2 ? (loadCellValid ? (float)loadCellWeight : NAN) : NAN;
+      float w = weightSource == 1 ? (scaleConnected ? weightArm.cupWeight(scaleWeight) : NAN)
+              : weightSource == 2 ? (loadCellValid ? weightArm.cupWeight(loadCellWeight) : NAN) : NAN;
       shotRec.sample(millis() - acDetectedTime, w, currentPressure,
                      probeFault ? NAN : (float)(input - offset), pumppower);
     }
@@ -1478,21 +1484,32 @@ void loop() {
       elapsedTime = millis() - acDetectedTime;
       actime = elapsedTime / 1000;
 
-      // ---- Scale zero check ----
-      if (weightSource != 0 && !scaleChecked && !scaleFailed) {
-        float w = (weightSource == 1) ? scaleWeight : loadCellWeight;
-        if (weightSource == 1 && !scaleConnected) {
-          scaleFailed = true;
-        } else if (weightSource == 2 && !loadCellValid) {
-          scaleFailed = true;
-        } else if (elapsedTime >= SCALE_SETTLE_MS) {
-          if (fabsf(w) > SCALE_ZERO_TOL) {
-            scaleFailed = true;
-            Log.printf("Scale zero check FAILED: %.1f g at %lu ms\n", w, elapsedTime);
-          } else if (elapsedTime >= SCALE_SETTLE_MS + SCALE_CHECK_MS) {
-            scaleChecked = true;
-            Log.println("Scale zero check passed");
-          }
+      if (weightSource != 0) {
+        bool tared;
+        if (weightSource == 1) {
+          weightArm.observe(scaleWeight);
+          tared = scaleConnected && scaleTareAcks != tareAcksAtStart && scaleReadings - scaleReadingsAtAck >= 2;
+        } else {
+          weightArm.observe(loadCellWeight);
+          tared = loadCellValid && !loadCellTareRequested;
+        }
+        switch (weightArm.update(millis(), tared)) {
+          case WeightArm::RESEND_TARE:
+            Log.println("Weight stop: no tare confirmation yet, sending the tare again");
+            tareRequested = true;
+            loadCellTareRequested = true;
+            break;
+          case WeightArm::JUST_ARMED:
+            Log.printf("Weight stop armed: tare confirmed after %lu ms, %.1f g carried over\n",
+                       (unsigned long)weightArm.armedAfter(), weightArm.carried());
+            shotRec.weightStopArmed(weightArm.armedAfter());
+            break;
+          case WeightArm::JUST_FAILED:
+            Log.printf("Weight stop OFF for this shot: no tare confirmation in %lu ms\n",
+                       (unsigned long)WeightArm::GIVE_UP_MS);
+            break;
+          default:
+            break;
         }
       }
 
@@ -1536,8 +1553,8 @@ void loop() {
       else SetPump();
       }
     
-      float activeWeight = (weightSource == 1) ? scaleWeight : loadCellWeight;
-            if (weightStopOn && scaleChecked && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
+      float activeWeight = weightArm.cupWeight((weightSource == 1) ? scaleWeight : loadCellWeight);
+            if (weightStopOn && weightArm.armed() && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
         weightReached = true;
         weightReachedTime = millis();   // <-- add
         shotRec.pumpStopped(weightReachedTime - acDetectedTime);
