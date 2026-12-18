@@ -1,5 +1,5 @@
 // Brew screen in the style of the brewscale app. Polls /getValues like scripts.js
-// and draws the extraction (weight + flow) of the current shot on a canvas.
+// and draws the extraction (weight, flow, pressure, temperature) of the current shot on a canvas.
 
 const $ = (id) => document.getElementById(id);
 const fmt = (v, d) => (v == null || isNaN(v) ? '--' : Number(v).toFixed(d));
@@ -135,7 +135,9 @@ async function poll() {
     const now = performance.now();
     trackShot(d, now);
     if (d.scaleOn) trackFlow(d.weight, now);
-    if (shot.running && d.scaleOn) shot.samples.push({ t: now - shot.start, g: d.weight, f: flow });
+    if (shot.running) {
+      shot.samples.push({ t: now - shot.start, g: d.scaleOn ? d.weight : null, f: flow, p: d.pressure, T: d.temp });
+    }
     lastTarget = d.targetweight;
     render(d);
     drawChart(lastTarget);

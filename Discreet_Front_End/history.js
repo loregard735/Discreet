@@ -64,17 +64,17 @@ function renderList() {
 let current = null;
 
 function toChartSamples(shot) {
-  // [t s, w g|null, p, T, pump] -> {t ms, g, f}; flow smoothed as on the live screen
   const out = [];
   let flow = 0, prev = null;
-  for (const [t, w] of shot.samples) {
-    if (w == null) continue;
-    if (prev) {
-      const dt = t - prev.t;
-      if (dt > 0) flow = flow * 0.8 + Math.max((w - prev.w) / dt, 0) * 0.2;
+  for (const [t, w, p, T] of shot.samples) {
+    if (w != null) {
+      if (prev) {
+        const dt = t - prev.t;
+        if (dt > 0) flow = flow * 0.8 + Math.max((w - prev.w) / dt, 0) * 0.2;
+      }
+      prev = { t, w };
     }
-    prev = { t, w };
-    out.push({ t: t * 1000, g: w, f: flow });
+    out.push({ t: t * 1000, g: w, f: flow, p, T });
   }
   return out;
 }
