@@ -174,7 +174,15 @@ double currentPressure = 0;
 
 // Timeing Intervals
 const int PRESS_INTERVAL = 50;  // X ms
-const int PID_INTERVAL = 300;  // >= MAX6675 conversion time (~220 ms)
+const int PID_INTERVAL = 250;  // >= MAX6675 conversion time (~220 ms)
+const int PID_SAMPLE = 1000;
+const double ROOM_C = 25;
+const double STEAM_PROBE_C = 142;
+const double STEAM_HOLD_OUTPUT = 39;
+const double HOLD_OUTPUT_PER_C = STEAM_HOLD_OUTPUT / (STEAM_PROBE_C - ROOM_C);
+const double MIN_PROPORTIONAL_BAND = 2.0;
+const double MAX_PROPORTIONAL_BAND = 15.0;
+const double FULL_POWER_HYSTERESIS = 2.0;
 
 // Timer Variables
 unsigned long lastPIDTime = 0;
@@ -586,6 +594,7 @@ void runPID() {
     input = readThermoCelsius();
 
     if (isnan(input) || input < 0 || input > 160) {
+      output = 0;
       digitalWrite(SSR_PIN, LOW); // SSR Off
       if (!probeFault) {  // once per fault, not 4x a second
         probeFault = true;
@@ -599,10 +608,36 @@ void runPID() {
       Log.printf("[warn] thermocouple back: %.2f C\n", input);
     }
 
+    fullPowerUntilProportionalBand();
     myPID.Compute();
-
-    digitalWrite(SSR_PIN, output >= 127 ? HIGH : LOW);
   }
+  if (!probeFault) driveSSR();
+}
+
+void fullPowerUntilProportionalBand() {
+  double proportionalBand = constrain(255.0 / max(myPID.GetKp(), 1.0),
+                                      MIN_PROPORTIONAL_BAND, MAX_PROPORTIONAL_BAND);
+  double error = setpoint - input;
+  if (error > proportionalBand + FULL_POWER_HYSTERESIS) {
+    if (myPID.GetMode() == AUTOMATIC) myPID.SetMode(MANUAL);
+    output = 255;
+  } else if (myPID.GetMode() == MANUAL && error <= proportionalBand) {
+    handOverToPIDAtHoldingPower();
+  }
+}
+
+void handOverToPIDAtHoldingPower() {
+  output = constrain(HOLD_OUTPUT_PER_C * (setpoint - ROOM_C), 0, 255);
+  myPID.SetMode(AUTOMATIC);
+}
+
+const unsigned long SSR_WINDOW = 1000;
+unsigned long ssrWindowStart = 0;
+
+void driveSSR() {
+  unsigned long now = millis();
+  if (now - ssrWindowStart >= SSR_WINDOW) ssrWindowStart = now;
+  digitalWrite(SSR_PIN, (now - ssrWindowStart) < output * SSR_WINDOW / 255.0 ? HIGH : LOW);
 }
 
 void GetPressure(){
@@ -1403,7 +1438,7 @@ void setup() {
 
   // PID setup
   myPID.SetTunings(Kp, Ki, Kd); // the PID object was built with the compiled-in defaults, before config.json was read
-  myPID.SetSampleTime(PID_INTERVAL);
+  myPID.SetSampleTime(PID_SAMPLE);
   myPID.SetOutputLimits(0, 255);
   myPID.SetMode(AUTOMATIC);
   
