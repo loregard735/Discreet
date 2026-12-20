@@ -24,6 +24,7 @@
 #include "LogPage.h"
 #include "ShotLog.h"
 #include "MdnsAnnounce.h"
+#include "Beacon.h"
 #include "WeightArm.h"
 #include "LeverOffSinceBoot.h"
 
@@ -72,15 +73,12 @@ bool weightReached = false;
 
 volatile bool bleScaleOn = true;
 
-// For this long after boot Bluetooth stays off unless someone asks for the scale on the
-// web page: the radio is all Wi-Fi's. The scan shares it with Wi-Fi, and broadcasts, sent
-// once and never repeated, are what Wi-Fi misses: phones' address lookups and mDNS
-// queries (see MdnsAnnounce.h), so the app could not find the board (bench, 2026-12-19:
-// 40 of 40 ARP broadcasts answered before the scan, 0 of 40 with it listening all the time).
+// With Bluetooth on, ESP-IDF needs Wi-Fi modem sleep, and the board then misses
+// broadcasts: phones' address lookups and mDNS queries (bench, 2026-12-19: 20 of 20 ARP
+// broadcasts answered before Bluetooth, 0 of 40 after it, scanning or not). So Bluetooth
+// waits this long after boot unless someone asks for the scale on the web page, and the
+// board announces itself (see Beacon.h).
 static const unsigned long WIFI_ONLY_MS = 10UL * 60 * 1000;
-static const uint16_t SCAN_INTERVAL_MS = 60;
-static const uint16_t SCAN_WINDOW_ASKED_MS = SCAN_INTERVAL_MS;
-static const uint16_t SCAN_WINDOW_SHARED_MS = SCAN_INTERVAL_MS / 2;
 static bool scaleBleStarted = false;
 volatile bool scaleSearchRequested = false;
 
@@ -513,7 +511,10 @@ void handleTemp() {
   server.send(200, "application/json", response);
 }
 
+unsigned long lastPagePollAt = 0;
+
 void handleGetValues() {
+  lastPagePollAt = millis();
   
   StaticJsonDocument<512> doc;
   doc["setpoint"] = int(setpoint - offset);
@@ -974,6 +975,8 @@ void startWiFi(){
 
 bool wifiUp = false;
 const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
+const unsigned long BEACON_MS = 2000;
+const unsigned long PAGE_GONE_MS = 5000;
 
 void startMDNS() {
   if (MDNS.begin("discreet")) {
@@ -993,6 +996,10 @@ void wifiOnConnected() {
   Log.println("DNS: " + WiFi.dnsIP().toString());
 }
 
+bool nobodyConnected() {
+  return !acDetected && millis() - lastPagePollAt >= PAGE_GONE_MS;
+}
+
 // startWiFi() tries once, at boot. If that fails (router slow to come up after a
 // power cut) or the link drops later, keep retrying from loop() without blocking it.
 void wifiKeepAlive() {
@@ -1010,6 +1017,11 @@ void wifiKeepAlive() {
     if (millis() - lastAnnounce >= MDNS_ANNOUNCE_MS) {
       lastAnnounce = millis();
       mdnsAnnounce();
+    }
+    static unsigned long lastBeacon = 0;
+    if (millis() - lastBeacon >= BEACON_MS && nobodyConnected()) {
+      lastBeacon = millis();
+      beaconSend();
     }
     return;
   }
@@ -1260,12 +1272,6 @@ void scaleCleanup() {
   scaleWeight = 0;
 }
 
-static uint16_t scanWindowMs = 0;
-
-static uint16_t scanWindowNow() {
-  return millis() < WIFI_ONLY_MS ? SCAN_WINDOW_ASKED_MS : SCAN_WINDOW_SHARED_MS;
-}
-
 void startScaleBle() {
   WiFi.setSleep(true);   // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
   Log.printf("Scale: starting Bluetooth (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
@@ -1275,7 +1281,9 @@ void startScaleBle() {
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
-  scan->setInterval(SCAN_INTERVAL_MS);
+  const uint16_t listenAllTheTimeMs = 100;
+  scan->setInterval(listenAllTheTimeMs);
+  scan->setWindow(listenAllTheTimeMs);
   scan->setActiveScan(true);
   // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
   // Duplicate filter off: otherwise each address is reported once per scan, and an
@@ -1325,17 +1333,8 @@ void scaleTask(void* param) {
       delete dev;
       scaleTarget = nullptr;
     }
-    else if (!scaleConnected) {
-      NimBLEScan* scan = NimBLEDevice::getScan();
-      uint16_t window = scanWindowNow();
-      if (scan->isScanning() && window != scanWindowMs) scan->stop();
-      if (!scan->isScanning()) {
-        if (window != scanWindowMs)
-          Log.printf("Scale: scanning %u of every %u ms\n", window, SCAN_INTERVAL_MS);
-        scan->setWindow(window);
-        scanWindowMs = window;
-        if (!scan->start(0, false)) Log.println("Scale: scan start FAILED");
-      }
+    else if (!scaleConnected && !NimBLEDevice::getScan()->isScanning()) {
+      if (!NimBLEDevice::getScan()->start(0, false)) Log.println("Scale: scan start FAILED");
     }
 
     if (scaleConnected && (!scaleClient || !scaleClient->isConnected())) {
