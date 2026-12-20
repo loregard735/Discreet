@@ -1288,7 +1288,13 @@ void startScaleBle() {
 }
 
 void scaleTask(void* param) {
+  bool readyBeeped = false;
   for (;;) {
+    if (!readyBeeped && millis() >= WIFI_ONLY_MS) {
+      readyBeeped = true;
+      Log.println("Warm-up time over");
+      if (!acDetected) beepBuzzer(1, 150, 0);
+    }
     if (!scaleBleStarted) {
       tareRequested = false;
       if (!bleScaleOn || (millis() < WIFI_ONLY_MS && !scaleSearchRequested)) {
