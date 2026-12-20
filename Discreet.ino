@@ -931,6 +931,7 @@ void loadSDConfig() {
 void startWiFi(){
 
   WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
+  WiFi.setSleep(false);   // until the scale starts, see SCALE_START_AFTER_MS
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -1240,8 +1241,45 @@ void scaleCleanup() {
   scaleWeight = 0;
 }
 
+// Bluetooth starts this long after boot, once the machine is warming up. Until then the
+// radio is all Wi-Fi's. The scan shares it with Wi-Fi, and broadcasts, sent once and never
+// repeated, are what Wi-Fi misses: phones' address lookups and mDNS queries (see
+// MdnsAnnounce.h), so the app could not find the board.
+static const unsigned long SCALE_START_AFTER_MS = 5UL * 60 * 1000;
+static bool scaleBleStarted = false;
+
+void startScaleBle() {
+  WiFi.setSleep(true);   // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
+  Log.println("Scale: starting Bluetooth");
+  NimBLEDevice::init("");
+  NimBLEDevice::setMTU(247);                      // as the brewscale app
+  NimBLEDevice::setSecurityAuth(true, false, true); // bond, Just Works, if the scale asks
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  scan->setScanCallbacks(new ScaleScanCallbacks());
+  scan->setInterval(100);   // window == interval: listen all the time (Wi-Fi still
+  scan->setWindow(100);     // gets its share through coexistence), like a phone does
+  scan->setActiveScan(true);
+  // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
+  // Duplicate filter off: otherwise each address is reported once per scan, and an
+  // advert seen while busy (or the scale's "global" advert before the connectable
+  // one) would hide every later one. Max results 0: report, don't keep a list that
+  // would grow for hours with phones' random addresses.
+  scan->setDuplicateFilter(0);
+  scan->setMaxResults(0);
+  scaleBleStarted = true;
+}
+
 void scaleTask(void* param) {
   for (;;) {
+    if (!scaleBleStarted) {
+      tareRequested = false;
+      if (!bleScaleOn || millis() < SCALE_START_AFTER_MS) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
+      startScaleBle();
+    }
     if (!bleScaleOn) {
       if (NimBLEDevice::getScan()->isScanning()) NimBLEDevice::getScan()->stop();
       if (scaleTarget) { delete scaleTarget; scaleTarget = nullptr; }
@@ -1445,23 +1483,7 @@ void setup() {
   startMDNS();
   
   // BLE scale START
-  NimBLEDevice::init("");
-  NimBLEDevice::setMTU(247);                      // as the brewscale app
-  NimBLEDevice::setSecurityAuth(true, false, true); // bond, Just Works, if the scale asks
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
-  NimBLEScan* scan = NimBLEDevice::getScan();
-  scan->setScanCallbacks(new ScaleScanCallbacks());
-  scan->setInterval(100);   // window == interval: listen all the time (Wi-Fi still
-  scan->setWindow(100);     // gets its share through coexistence), like a phone does
-  scan->setActiveScan(true);
-  // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
-  // Duplicate filter off: otherwise each address is reported once per scan, and an
-  // advert seen while busy (or the scale's "global" advert before the connectable
-  // one) would hide every later one. Max results 0: report, don't keep a list that
-  // would grow for hours with phones' random addresses.
-  scan->setDuplicateFilter(0);
-  scan->setMaxResults(0);
-  xTaskCreate(scaleTask, "scale", 6144, NULL, 1, NULL);
+  xTaskCreate(scaleTask, "scale", 8192, NULL, 1, NULL);
   // BLE scale END
 
 #if LOAD_CELL
