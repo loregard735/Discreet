@@ -71,6 +71,19 @@ const double TARGET_WEIGHT_MAX = 300;
 bool weightReached = false;
 
 volatile bool bleScaleOn = true;
+
+// For this long after boot Bluetooth stays off unless someone asks for the scale on the
+// web page: the radio is all Wi-Fi's. The scan shares it with Wi-Fi, and broadcasts, sent
+// once and never repeated, are what Wi-Fi misses: phones' address lookups and mDNS
+// queries (see MdnsAnnounce.h), so the app could not find the board (bench, 2026-12-19:
+// 40 of 40 ARP broadcasts answered before the scan, 0 of 40 with it listening all the time).
+static const unsigned long WIFI_ONLY_MS = 10UL * 60 * 1000;
+static const uint16_t SCAN_INTERVAL_MS = 60;
+static const uint16_t SCAN_WINDOW_ASKED_MS = SCAN_INTERVAL_MS;
+static const uint16_t SCAN_WINDOW_SHARED_MS = SCAN_INTERVAL_MS / 2;
+static bool scaleBleStarted = false;
+volatile bool scaleSearchRequested = false;
+
 bool weightStopOn = true;
 
 // Wi-Fi Variables
@@ -532,6 +545,8 @@ void handleGetValues() {
   doc["weightoffset"] = weightOffset;
   doc["prepressure"] = PrePressureSetpoint;
   doc["bleScale"] = (bool)bleScaleOn;
+  if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
+    doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
   doc["weightStop"] = weightStopOn;
 
   // Use a buffer to generate the JSON, then send it
@@ -828,6 +843,10 @@ void setupServerRoutes() {
   server.on("/adjust", handleAdjust);
   server.on("/temp", handleTemp);
   server.on("/getValues", handleGetValues);
+  server.on("/scaleSearch", HTTP_POST, []() {
+    scaleSearchRequested = true;
+    server.send(200, "text/plain", "ok");
+  });
   server.on("/pressure", handlePressure);
   server.on("/listFiles", HTTP_GET, handleListFiles);
   server.on("/delete", HTTP_GET, handleDelete);
@@ -931,7 +950,7 @@ void loadSDConfig() {
 void startWiFi(){
 
   WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
-  WiFi.setSleep(false);   // until the scale starts, see SCALE_START_AFTER_MS
+  WiFi.setSleep(false);
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -1241,24 +1260,22 @@ void scaleCleanup() {
   scaleWeight = 0;
 }
 
-// Bluetooth starts this long after boot, once the machine is warming up. Until then the
-// radio is all Wi-Fi's. The scan shares it with Wi-Fi, and broadcasts, sent once and never
-// repeated, are what Wi-Fi misses: phones' address lookups and mDNS queries (see
-// MdnsAnnounce.h), so the app could not find the board.
-static const unsigned long SCALE_START_AFTER_MS = 5UL * 60 * 1000;
-static bool scaleBleStarted = false;
+static uint16_t scanWindowMs = 0;
+
+static uint16_t scanWindowNow() {
+  return millis() < WIFI_ONLY_MS ? SCAN_WINDOW_ASKED_MS : SCAN_WINDOW_SHARED_MS;
+}
 
 void startScaleBle() {
   WiFi.setSleep(true);   // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
-  Log.println("Scale: starting Bluetooth");
+  Log.printf("Scale: starting Bluetooth (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(247);                      // as the brewscale app
   NimBLEDevice::setSecurityAuth(true, false, true); // bond, Just Works, if the scale asks
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
-  scan->setInterval(100);   // window == interval: listen all the time (Wi-Fi still
-  scan->setWindow(100);     // gets its share through coexistence), like a phone does
+  scan->setInterval(SCAN_INTERVAL_MS);
   scan->setActiveScan(true);
   // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
   // Duplicate filter off: otherwise each address is reported once per scan, and an
@@ -1274,8 +1291,8 @@ void scaleTask(void* param) {
   for (;;) {
     if (!scaleBleStarted) {
       tareRequested = false;
-      if (!bleScaleOn || millis() < SCALE_START_AFTER_MS) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+      if (!bleScaleOn || (millis() < WIFI_ONLY_MS && !scaleSearchRequested)) {
+        vTaskDelay(pdMS_TO_TICKS(200));
         continue;
       }
       startScaleBle();
@@ -1302,8 +1319,17 @@ void scaleTask(void* param) {
       delete dev;
       scaleTarget = nullptr;
     }
-    else if (!scaleConnected && !NimBLEDevice::getScan()->isScanning()) {
-      if (!NimBLEDevice::getScan()->start(0, false)) Log.println("Scale: scan start FAILED");
+    else if (!scaleConnected) {
+      NimBLEScan* scan = NimBLEDevice::getScan();
+      uint16_t window = scanWindowNow();
+      if (scan->isScanning() && window != scanWindowMs) scan->stop();
+      if (!scan->isScanning()) {
+        if (window != scanWindowMs)
+          Log.printf("Scale: scanning %u of every %u ms\n", window, SCAN_INTERVAL_MS);
+        scan->setWindow(window);
+        scanWindowMs = window;
+        if (!scan->start(0, false)) Log.println("Scale: scan start FAILED");
+      }
     }
 
     if (scaleConnected && (!scaleClient || !scaleClient->isConnected())) {

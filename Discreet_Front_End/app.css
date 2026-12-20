@@ -93,6 +93,10 @@ main {
   background: var(--secondary-container); color: var(--on-secondary-container);
   font-size: 14px;
 }
+.notice-action {
+  margin-left: auto; flex: none; padding: 8px 14px; border-radius: 999px;
+  background: var(--primary); color: var(--on-primary); font-size: 14px; font-weight: 600;
+}
 .spinner {
   flex: none; width: 18px; height: 18px; border-radius: 50%;
   border: 2.5px solid currentColor; border-right-color: transparent;

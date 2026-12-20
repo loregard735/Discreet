@@ -79,7 +79,12 @@ function render(d) {
 
   // Notice while there is no weight
   $('notice').hidden = !!d.scaleOn || d.bleScale === false;
-  $('noticeText').textContent = 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
+  const scaleSearchDeferred = d.scaleWaitS !== undefined && !scaleSearchAsked;
+  $('noticeSpinner').hidden = scaleSearchDeferred;
+  $('scaleSearchBtn').hidden = !scaleSearchDeferred;
+  $('noticeText').textContent = scaleSearchDeferred
+    ? `A balança é procurada em ${Math.ceil(d.scaleWaitS / 60)} min.`
+    : 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
 
   // Mode: the firmware swaps setpoint to the steam setpoint (well above any brew temp)
   const steam = d.setpoint > 100;
@@ -146,6 +151,15 @@ async function poll() {
   } finally {
     setTimeout(poll, 250);
   }
+}
+
+let scaleSearchAsked = false;
+function searchScale() {
+  scaleSearchAsked = true;
+  fetch('/scaleSearch', { method: 'POST' }).catch((err) => {
+    scaleSearchAsked = false;
+    console.error('Scale search failed', err);
+  });
 }
 
 function adjust(variable, value) {
