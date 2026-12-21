@@ -50,6 +50,14 @@ test('pull gives a profile from before ids the machine id of the same name', () 
   assert.deepEqual(plain(r.add), ['bbbbbbbb']);
 });
 
+test('a profile from before ids without unsent edits takes the machine copy', () => {
+  const r = planPull([local('11111111', { name: 'Shot 1', dirty: false, updated: 0, legacy: true })],
+    [remote('aaaaaaaa', 0, 'Shot 1')], []);
+  assert.deepEqual(plain(r.adopt), [{ id: '11111111', remote: 'aaaaaaaa' }]);
+  assert.deepEqual(plain(r.update), ['aaaaaaaa']);
+  assert.deepEqual(plain(planPush([local('aaaaaaaa', { dirty: false })], [])), { remove: [], save: [] });
+});
+
 test('push removes deleted then saves dirty', () => {
   const r = planPush([local('aaaaaaaa'), local('bbbbbbbb', { dirty: true })], ['cccccccc']);
   assert.deepEqual(plain(r), { remove: ['cccccccc'], save: ['bbbbbbbb'] });

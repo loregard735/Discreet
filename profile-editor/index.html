@@ -298,7 +298,11 @@ function planPull(local, remote, deleted = []) {
     }
     if (deleted.includes(r.id)) continue;
     const old = local.find((p) => p.legacy && !adopted.has(p.id) && p.name.trim() === String(r.name).trim());
-    if (old) { adopted.add(old.id); out.adopt.push({ id: old.id, remote: r.id }); }
+    if (old) {
+      adopted.add(old.id);
+      out.adopt.push({ id: old.id, remote: r.id });
+      if (!old.dirty) out.update.push(r.id);
+    }
     else out.add.push(r.id);
   }
   return out;
@@ -316,7 +320,8 @@ const kept = (() => {
   if (!d || !Array.isArray(d.profiles)) return null;
   normalize(d);
   if (!Array.isArray(d.deleted)) d.deleted = [];
-  for (const p of d.profiles) if (!p.id) Object.assign(p, { id: newId(), updated: Date.now(), dirty: true, legacy: true });
+  const unsent = !!localStorage.getItem('discreet-unsent');
+  for (const p of d.profiles) if (!p.id) Object.assign(p, { id: newId(), updated: unsent ? Date.now() : 0, dirty: unsent, legacy: true });
   return d;
 })();
 let doc = kept || freshDoc();
@@ -734,9 +739,9 @@ async function loadFromMachine() {
         got.set(id, { ...readProfile(await res.json()), id, dirty: false });
       } catch (err) { failed.push(`${remote.find((x) => x.id === id)?.name || id} (${err.message})`); }
     }
-    const curId = P()?.id;
     if (replace) { doc.profiles = []; delete doc.pristine; }
     for (const { id, remote: rid } of plan.adopt) Object.assign(doc.profiles.find((p) => p.id === id), { id: rid });
+    const curId = P()?.id;
     for (const p of doc.profiles) delete p.legacy;
     doc.profiles = doc.profiles.map((p) => (!p.dirty && got.get(p.id)) || p);
     for (const id of plan.add) if (got.has(id)) doc.profiles.push(got.get(id));
