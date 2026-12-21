@@ -13,6 +13,7 @@ Join the discord - discreetcoffee.co.uk
 - **Pre-infusion** — configurable pre-infusion time at a lower pressure before ramping to full pressure
 - **Bloom time** — configurable bloom/pause phase
 - **Shot profiles** — up to 15 phases of pressure, flow, pump power or pause, each until a time, weight, pressure, flow or temperature condition, edited as blocks in a page of their own (see [Shot profiles](#shot-profiles))
+- **Shot history and replay** — every shot is saved with the recipe or profile that ran; the app can arm any saved shot to run again with exactly those parameters (see [Replaying a shot](#replaying-a-shot))
 - **Web UI** — served from SD card, accessible via browser on your local network at `http://discreet.local`
 - **Live data** — real-time temperature, pressure, shot timer, and pump power
 - **Theme support** — swap CSS themes from the UI without reflashing
@@ -133,6 +134,9 @@ It is not in the SD card's files: open it in a browser or upload it yourself.
   window). The box at the top holds the machine's address, `discreet.local` (use
   the IP from `/log` if that does not resolve). *Carregar da máquina* reads the
   profiles on the SD card; *Enviar para a máquina* saves them there.
+- **Syncing:** the editor syncs one profile at a time: *Carregar* pulls only the profiles
+  it lacks, *Enviar* sends only the ones that changed, and a profile deleted offline is
+  deleted on the machine at the next *Enviar*. Tap a profile's name in the list to rename it.
 - **In the Android app:** the *Profiles* tab carries its own copy of the file
   (`assets/profile-editor.html` in the app), so it opens with the machine off too.
   Edits stay on the phone; *Carregar* and *Enviar* need the app connected to the
@@ -160,6 +164,32 @@ and the old file is kept as `/profiles.json.bak`.
 The file format is documented at the top of [src/ProfileStore.h](src/ProfileStore.h); the
 phase logic is [src/ProfileEngine.h](src/ProfileEngine.h), tested on the PC with
 `g++ -std=c++17 -Isrc tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt`.
+
+---
+
+## Replaying a shot
+
+Every shot file in `/shots/` stores what ran: the recipe, plus `profileDoc` (the whole
+profile, when one ran) and a `pt` column (the pump pressure target at each sample, `null`
+where there was none). Weights are written with one decimal. A manual-pressure shot is
+replayed from its `pt` column. A shot started by a replay also carries `replayOf` (the
+original shot's id) and `replayLabel`.
+
+`POST /replay` arms one saved shot's parameters for the **next shot only**. The body holds
+the recipe (`brewTemp`, `pressure`, `preinfusion`, `prePressure`, `bloom`, `targetWeight`,
+`weightOffset`), and optionally `profileDoc` or `manualTrace` (`[[t s, bar], …]`, up to
+1200 points); there is no mode field: a profile means a profile replay, a trace a manual
+replay, neither a classic one. `GET /replay?cancel=1` disarms it. Both are refused with
+409 during a shot, and a body that does not check out arms nothing (400).
+
+While armed, the web panel shows a banner and the heater follows the replay's temperature.
+The armed replay is kept in RAM only: a reboot, or a shot cancelled before the pump starts,
+drops it and the temperature goes back to the brew screen's. A replay never changes the brew
+screen's recipe, the selected profile, manual mode or the list of profiles, and boost, PID,
+the weight cut-off's settings and the scale are not part of it. In a manual curve, a gap
+without a target keeps the last one, and the time before the first point uses the first.
+
+Shot names are not stored on the machine: the Android app keeps them on the phone.
 
 ---
 
@@ -206,6 +236,8 @@ The ESP32 runs a local web server with the following endpoints:
 | `/applyTheme` | GET | Apply a theme: `?name=theme.css` |
 | `/getCurrentTheme` | GET | Returns the currently active theme name |
 | `/profiles` | GET | `{"active":"<id>","profiles":[{"id","name","updated"},…]}` (cross-origin allowed, like the other profile routes) |
+| `/replay` | POST | Arm one shot's parameters for the next shot only (see [Replaying a shot](#replaying-a-shot)); 400 if the body is invalid, 409 during a shot |
+| `/replay` | GET | `?cancel=1` disarms the replay |
 | `/profile` | GET | One profile's file: `?id=0a1b2c3d` |
 | `/profile` | POST | Save one profile (body = the profile, with `id`, `name` and `updated`); checked first, refused during a shot |
 | `/deleteProfile` | GET | Delete a profile: `?id=0a1b2c3d`; if it was the selected one, back to the classic recipe. Refused during a shot |
