@@ -1,0 +1,13 @@
+#pragma once
+
+#include <Arduino.h>
+#include <esp_system.h>
+
+#include "WebLog.h"
+
+extern uint32_t logBootId;   // random per boot, lets the /log page notice a restart
+extern bool dbgStatusOn;
+
+void debugStatus();
+const char *resetReasonText(esp_reset_reason_t r);
+void rebootIfLoopStallsSoHeaterCannotStayOn();

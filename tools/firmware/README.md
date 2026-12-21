@@ -115,7 +115,7 @@ respawns and re-grabs the port, so close that pane before flashing.
 |---|---|---|
 | `arduino-cli` | **1.6.0** | `latest` has served release candidates; `setup` replaces any other version |
 | `esp32:esp32` | **2.0.17** | The sketch is written against the 2.x API; 3.x changed enough that a bump deserves its own pass |
-| `ArduinoJson` | **6.21.5** | `StaticJsonDocument` is the v6 API used throughout `Discreet.ino` |
+| `ArduinoJson` | **6.21.5** | `StaticJsonDocument` is the v6 API used throughout the firmware |
 | `NimBLE-Arduino` | **2.5.2** | The sketch uses the 2.x API (`NimBLEScanCallbacks`, `setScanCallbacks`) |
 | `HX711 Arduino Library` | **0.7.5** | bogde's `HX711.h`, load cell; only built with `-DLOAD_CELL=1` |
 | `Dimmable Light for Arduino` | **1.6.0** | Dimmer + zero-cross |
@@ -195,7 +195,8 @@ Things to know:
 ## Notes
 
 - The sketch folder is the repo root, so the sketch name (`Discreet.ino`) has to
-  keep matching the folder name.
+  keep matching the folder name. The code is in `src/`, which arduino-cli compiles
+  recursively; other folders of the repo are not part of the build.
 - First `setup` downloads ~1.5 GB (toolchains for xtensa + esptool + openocd). It
   is a one-time cost; `doctor` tells you if it is all there.
 
@@ -212,4 +213,4 @@ never reaches it. `build` passes these as compiler flags (they reach the librari
 Pass `-DNETWORK_FREQ_FIXED_50HZ` (or any `-DNETWORK_FREQ_*`) to replace the 60 Hz default.
 `tools/dimmer-test` gets `-DNETWORK_FREQ_RUNTIME -DMONITOR_FREQUENCY -DFILTER_INT_PERIOD`
 instead: it measures the mains frequency and reports it on serial. Built from the Arduino IDE
-the flags are missing, and `Discreet.ino` prints a compiler warning.
+the flags are missing, and `src/Pump.cpp` prints a compiler warning.

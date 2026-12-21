@@ -1,5 +1,5 @@
 // Bench test for LeverOffSinceBoot.h, no machine needed:
-//   g++ -std=c++17 -I../.. test.cpp -o lever-off-test && ./lever-off-test
+//   g++ -std=c++17 -I../../src test.cpp -o lever-off-test && ./lever-off-test
 
 #include "LeverOffSinceBoot.h"
 #include <cstdio>

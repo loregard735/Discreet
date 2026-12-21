@@ -84,6 +84,12 @@ Place your web UI files (`index.html`, `global.css`, JS files etc.) in the root 
 *Tools → Partition Scheme → Minimal SPIFFS (1.9MB APP with OTA)*, and flash. The
 firmware already uses ~89% of the default 1.2 MB app partition.
 
+`Discreet.ino` holds only the boot order and the main loop. The firmware itself is in
+`src/`, one `.h`/`.cpp` pair per part of the machine (`Heater`, `Pump`, `Shot`, `Steam`,
+`BleScale`, `LoadCell`, `ConfigFile`, `WifiLink`, `WebUi`, `Diagnostics`), with the GPIOs in
+`src/Pins.h` and the `-D` build switches in `src/BuildOptions.h`. The Arduino IDE and
+`arduino-cli` compile everything under `src/` on their own.
+
 **Command line (no IDE):** `tools/firmware/` installs pinned versions of `arduino-cli`,
 the ESP32 core and the libraries, then builds and flashes:
 

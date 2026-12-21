@@ -1,0 +1,166 @@
+#include "Heater.h"
+
+#include <Arduino.h>
+
+#include "Pins.h"
+#include "Shot.h"
+#include "Steam.h"
+#include "WebLog.h"
+
+double setpoint, input, output, setpointBoot;
+double Kp = 48.0, Ki = 8, Kd = 50.0;
+
+double shotBoostC = 5;
+int shotBoostSecs = 25;
+double pidTarget;
+static bool shotBoosting = false;
+
+PID myPID(&input, &output, &pidTarget, Kp, Ki, Kd, DIRECT);
+
+double steamSetpoint;
+int offset = 9; // Due to probe location. If you ask for 100 you will get 91, tune this variable.
+bool probeFault = false;
+
+static const int PID_INTERVAL = 250;  // >= MAX6675 conversion time (~220 ms)
+static const int PID_SAMPLE = 1000;
+static const double ROOM_C = 25;
+static const double STEAM_PROBE_C = 142;
+static const double STEAM_HOLD_OUTPUT = 39;
+static const double HOLD_OUTPUT_PER_C = STEAM_HOLD_OUTPUT / (STEAM_PROBE_C - ROOM_C);
+static const double MIN_PROPORTIONAL_BAND = 2.0;
+static const double MAX_PROPORTIONAL_BAND = 15.0;
+static const double FULL_POWER_HYSTERESIS = 2.0;
+
+static unsigned long lastPIDTime = 0;
+
+// Thermocouple bit-bang SPI (MAX6675). Adafruit's max6675 lib returns one good
+// sample then zeros on this board; a slow clock + SO pull-up + 220 ms conversion
+// wait is reliable (see tools/sensor-test).
+static void thermoPinsInit() {
+  pinMode(thermoCS, OUTPUT);
+  digitalWrite(thermoCS, HIGH);
+  pinMode(thermoCLK, OUTPUT);
+  digitalWrite(thermoCLK, LOW);
+  pinMode(thermoDO, INPUT_PULLUP);
+}
+
+static uint8_t thermoSpiBit() {
+  digitalWrite(thermoCLK, HIGH);
+  delayMicroseconds(10);
+  uint8_t b = digitalRead(thermoDO);
+  digitalWrite(thermoCLK, LOW);
+  delayMicroseconds(10);
+  return b;
+}
+
+// Blocking read: waits for the MAX6675 conversion window, then clocks 16 bits.
+static double readThermoCelsius() {
+  static unsigned long lastCsHigh = 0;
+  unsigned long now = millis();
+  unsigned long elapsed = lastCsHigh ? (now - lastCsHigh) : 0;
+  if (!lastCsHigh || elapsed < 250) {
+    delay(lastCsHigh ? (250 - elapsed) : 250);
+  }
+
+  digitalWrite(thermoCS, LOW);
+  delayMicroseconds(10);
+
+  uint16_t v = 0;
+  for (int i = 0; i < 16; i++) {
+    v = (uint16_t)((v << 1) | thermoSpiBit());
+  }
+
+  digitalWrite(thermoCS, HIGH);
+  lastCsHigh = millis();
+
+  if (v & 0x4) return NAN;  // open thermocouple
+  return (v >> 3) * 0.25;
+}
+
+void heaterBegin() {
+  // Thermocouple pins before the first PID read
+  thermoPinsInit();
+
+  // PID setup
+  myPID.SetTunings(Kp, Ki, Kd); // the PID object was built with the compiled-in defaults, before config.json was read
+  myPID.SetSampleTime(PID_SAMPLE);
+  myPID.SetOutputLimits(0, 255);
+  myPID.SetMode(AUTOMATIC);
+}
+
+static void handOverToPIDAtHoldingPower() {
+  output = constrain(HOLD_OUTPUT_PER_C * (setpoint - ROOM_C), 0, 255);
+  myPID.SetMode(AUTOMATIC);
+}
+
+static void resetIntegralToHoldingPower() {
+  myPID.SetMode(MANUAL);
+  handOverToPIDAtHoldingPower();
+}
+
+static double shotBoost() {
+  double boost = 0;
+  if (acDetected && !inSteamMode() && shotBoostC > 0 && shotBoostSecs > 0) {
+    double left = 1.0 - (millis() - acDetectedTime) / (shotBoostSecs * 1000.0);
+    if (left > 0) boost = shotBoostC * left;
+  }
+  if (boost > 0) {
+    shotBoosting = true;
+  } else if (shotBoosting) {
+    shotBoosting = false;
+    if (myPID.GetMode() == AUTOMATIC) resetIntegralToHoldingPower();
+  }
+  return boost;
+}
+
+static void fullPowerUntilProportionalBand() {
+  double proportionalBand = constrain(255.0 / max(myPID.GetKp(), 1.0),
+                                      MIN_PROPORTIONAL_BAND, MAX_PROPORTIONAL_BAND);
+  double error = pidTarget - input;
+  if (error > proportionalBand + FULL_POWER_HYSTERESIS) {
+    if (myPID.GetMode() == AUTOMATIC) myPID.SetMode(MANUAL);
+    output = 255;
+  } else if (myPID.GetMode() == MANUAL && error <= proportionalBand) {
+    handOverToPIDAtHoldingPower();
+  }
+}
+
+static const unsigned long SSR_WINDOW = 1000;
+static unsigned long ssrWindowStart = 0;
+
+static void driveSSR() {
+  unsigned long now = millis();
+  if (now - ssrWindowStart >= SSR_WINDOW) ssrWindowStart = now;
+  digitalWrite(SSR_PIN, (now - ssrWindowStart) < output * SSR_WINDOW / 255.0 ? HIGH : LOW);
+}
+
+void runPID() {
+
+  unsigned long PIDnow = millis();
+
+  if ((PIDnow - lastPIDTime >= PID_INTERVAL)) {
+    lastPIDTime = PIDnow;
+
+    input = readThermoCelsius();
+
+    if (isnan(input) || input < 0 || input > 160) {
+      output = 0;
+      digitalWrite(SSR_PIN, LOW); // SSR Off
+      if (!probeFault) {  // once per fault, not 4x a second
+        probeFault = true;
+        Log.printf("[warn] thermocouple invalid (%s) -> heater forced off\n",
+                      isnan(input) ? "no reading" : input < 0 ? "below 0 C" : "above 160 C");
+      }
+      return; // Exit function, SSR stays off
+    }
+    if (probeFault) {
+      probeFault = false;
+      Log.printf("[warn] thermocouple back: %.2f C\n", input);
+    }
+
+    pidTarget = setpoint + shotBoost();
+    fullPowerUntilProportionalBand();
+    myPID.Compute();
+  }
+  if (!probeFault) driveSSR();
+}

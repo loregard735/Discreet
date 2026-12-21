@@ -1,0 +1,495 @@
+#include "WebUi.h"
+
+#include <ArduinoJson.h>
+#include <SD.h>
+
+#include "BleScale.h"
+#include "BuildOptions.h"
+#include "ConfigFile.h"
+#include "Diagnostics.h"
+#include "Heater.h"
+#include "LoadCell.h"
+#include "LogPage.h"
+#include "Pump.h"
+#include "Shot.h"
+#include "Steam.h"
+#include "WebLog.h"
+
+WebServer server(80);
+unsigned long lastPagePollAt = 0;
+
+static void handleApplyTheme() {
+
+    if (!server.hasArg("name")) {
+        server.send(400, "text/plain", "No theme specified");
+        return;
+    }
+
+    String themeName = server.arg("name");
+
+    // Safety: block invalid names
+    if (!themeName.endsWith(".css")) {
+        server.send(400, "text/plain", "Invalid theme file");
+        return;
+    }
+
+    String sourcePath = "/" + themeName;
+    String targetPath = "/global.css";
+
+    if (!SD.exists(sourcePath)) {
+        server.send(404, "text/plain", "Theme not found");
+        return;
+    }
+
+    // Open source file
+    File sourceFile = SD.open(sourcePath, FILE_READ);
+
+    if (!sourceFile) {
+        server.send(500, "text/plain", "Failed to open theme file");
+        return;
+    }
+
+    // Remove old global.css
+    if (SD.exists(targetPath)) {
+        SD.remove(targetPath);
+    }
+
+    // Create new global.css
+    File targetFile = SD.open(targetPath, FILE_WRITE);
+
+    if (!targetFile) {
+        sourceFile.close();
+        server.send(500, "text/plain", "Failed to create global.css");
+        return;
+    }
+
+    // Copy file
+    while (sourceFile.available()) {
+        targetFile.write(sourceFile.read());
+    }
+
+    sourceFile.close();
+    targetFile.close();
+
+    server.send(200, "text/plain", "OK");
+
+    File themeFile = SD.open("/currentTheme.txt", FILE_WRITE);
+
+    if (themeFile) {
+      themeFile.print(themeName);
+      themeFile.close();
+    }
+
+}
+
+static String getContentType(String filename) {
+  if (filename.endsWith(".html")) return "text/html";
+  if (filename.endsWith(".css"))  return "text/css";
+  if (filename.endsWith(".js"))   return "application/javascript";
+  if (filename.endsWith(".png"))  return "image/png";
+  if (filename.endsWith(".jpg"))  return "image/jpeg";
+  if (filename.endsWith(".ico"))  return "image/x-icon";
+  if (filename.endsWith(".json")) return "application/json";
+  return "text/plain";
+}
+
+static void handleFileRequest() {
+  String path = server.uri();
+  if (path.endsWith("/")) path += "index.html";
+
+  String contentType = getContentType(path);
+
+  File file = SD.open(path);
+  if (!file || file.isDirectory()) {
+    server.send(404, "text/plain", "File Not Found");
+    return;
+  }
+
+  server.streamFile(file, contentType);
+  file.close();
+}
+
+static void handleListFiles() {
+  File root = SD.open("/");
+  if (!root || !root.isDirectory()) {
+    server.send(500, "application/json", "[]");
+    return;
+  }
+
+  String json = "[";
+  File file = root.openNextFile();
+  bool first = true;
+  while (file) {
+    if (!first) json += ",";
+    json += "{\"name\":\"" + String(file.name()) + "\",\"size\":" + String(file.size()) + "}";
+    first = false;
+    file = root.openNextFile();
+  }
+  json += "]";
+  server.send(200, "application/json", json);
+}
+
+static void handleDelete() {
+  if (!server.hasArg("name")) {
+    server.send(400, "text/plain", "Missing 'name' argument");
+    return;
+  }
+
+  String filename = server.arg("name");
+  if (!filename.startsWith("/")) {
+    filename = "/" + filename;
+  }
+
+  if (SD.exists(filename)) {
+    if (SD.remove(filename)) {
+      server.send(200, "text/plain", "File deleted successfully");
+    } else {
+      server.send(500, "text/plain", "Failed to delete file");
+    }
+  } else {
+    server.send(404, "text/plain", "File Not Found");
+  }
+}
+
+static void handleUpload() {
+  static File uploadFile;
+  HTTPUpload& upload = server.upload();
+
+  if (upload.status == UPLOAD_FILE_START) {
+    String filename = "/" + upload.filename;
+    uploadFile = SD.open(filename, FILE_WRITE);
+    if (!uploadFile) {
+      Log.println("Failed to open file for writing");
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (uploadFile) {
+      uploadFile.write(upload.buf, upload.currentSize);
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (uploadFile) {
+      uploadFile.close();
+      Log.println("Upload finished");
+    }
+  }
+}
+
+static void handleAdjust() {
+  String var = server.arg("var");
+  int val = server.arg("val").toInt();
+  // abs=1: val is the new value (typed in the page) instead of a step
+  bool absSet = server.arg("abs") == "1";
+  float fval = server.arg("val").toFloat();
+  auto next = [&](double cur) { return absSet ? (double)fval : cur + val; };
+  auto nextInt = [&](int cur) { return absSet ? (int)lroundf(fval) : cur + val; };
+
+  bool recipe = var == "preinftime" || var == "bloomtime" || var == "setpoint" ||
+                var == "pressuresetpoint" || var == "targetweight" || var == "weightoffset" ||
+                var == "prepressure";
+  if (recipe) recipeChanged();
+
+  if (var == "preinftime") {
+    preinftime = constrain(nextInt(preinftime), 0, 20);
+    pumppower = basePumpPowerForSetpoint(PrePressureSetpoint);
+  }
+  else if (var == "bloomtime") {
+    bloomtime = constrain(nextInt(bloomtime), 0, 20);
+  }
+  else if (var == "Pause") {
+    light.setBrightness(0);
+  }
+  else if (var == "Resume") {
+    light.setBrightness(pumppower);
+  }
+  else if (var == "setpoint") {
+    setpoint = constrain(absSet ? (double)lroundf(fval) + offset : setpoint + val, 10 + offset, 96 + offset);
+    setpointBoot = setpoint;
+    steamMode = false;
+  }
+  else if (var == "steam") {
+    setpoint = steamSetpoint;
+    steamMode = true;
+  }
+  else if (var == "stopsteam") {
+    setpoint = setpointBoot;
+    steamMode = false;
+  }
+  else if (var == "pressuresetpoint") {
+    pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);
+    pumppower = basePumpPowerForSetpoint(pressuresetpoint);
+  }
+  else if (var == "targetweight") {
+    targetWeight = constrain(next(targetWeight), 0, TARGET_WEIGHT_MAX);
+  }
+  else if (var == "weightoffset") {
+    weightOffset = constrain(next(weightOffset), 0, 20);
+  }
+  else if (var == "prepressure") {
+    PrePressureSetpoint = constrain(nextInt(PrePressureSetpoint), 1, 9);
+  }
+  else if (var == "tare") {
+      tareRequested = true;
+      loadCellTareRequested = true;
+  }
+  server.send(200, "text/plain", "OK");
+}
+
+static void handleTemp() {
+  // Create JSON document
+  StaticJsonDocument<128> doc;
+  doc["temp"] = input - offset;
+  doc["setpoint"] = setpoint - offset;
+  doc["pressure"] = currentPressure;
+
+  // Use a buffer to generate the JSON, then send it
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+static void handleGetValues() {
+  lastPagePollAt = millis();
+
+  StaticJsonDocument<512> doc;
+  doc["setpoint"] = int(setpoint - offset);
+  doc["steamMode"] = (bool)steamMode;
+  doc["preinftime"] = preinftime;
+  doc["bloomtime"] = bloomtime;
+  doc["pressure"] = currentPressure;
+  doc["pumppower"] = pumppower;
+  doc["pressuresetpoint"] = int(pressuresetpoint);
+  doc["actime"] = actime;
+  doc["temp"] = input - offset;
+  doc["Kp"] = Kp;
+  doc["Ki"] = Ki;
+  doc["Kd"] = Kd;
+  doc["brewTemp"] = brewTemp;
+  doc["steamSetpoint"] = steamSetpoint;
+  if (scaleConnected) {
+    doc["weight"] = scaleWeight;
+    doc["scaleOn"] = true;
+    doc["scaleBattery"] = (int)scaleBattery;
+    doc["scaleName"] = scaleDeviceName;
+  } else if (loadCellValid) {
+    doc["weight"] = loadCellWeight;
+    doc["scaleOn"] = true;
+  } else {
+    doc["weight"] = 0;
+    doc["scaleOn"] = false;
+  }
+  doc["targetweight"] = targetWeight;
+  doc["weightoffset"] = weightOffset;
+  doc["prepressure"] = PrePressureSetpoint;
+  doc["bleScale"] = (bool)bleScaleOn;
+  if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
+    doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
+  doc["weightStop"] = weightStopOn;
+
+  // Use a buffer to generate the JSON, then send it
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+static void handlePressure() {
+  server.send(200, "text/plain", String(currentPressure, 2));
+}
+
+static void getCurrentTheme() {
+
+    if (!SD.exists("/currentTheme.txt")) {
+        server.send(200, "text/plain", "None");
+        return;
+    }
+
+    File file = SD.open("/currentTheme.txt");
+
+    if (!file) {
+        server.send(500, "text/plain", "Error");
+        return;
+    }
+
+    String theme = file.readString();
+
+    file.close();
+
+    server.send(200, "text/plain", theme);
+}
+
+// /logData?from=N -> log text written since N. The headers carry what the page needs
+// to ask for the next chunk and to notice a reboot or a buffer overrun.
+static void handleLogData() {
+  uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  uint32_t dropped = 0;
+  String text;
+  uint32_t next = Log.readSince(from, text, dropped);
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("X-Log-Next", String(next));
+  server.sendHeader("X-Log-Boot", String(logBootId));
+  server.sendHeader("X-Log-Dropped", String(dropped));
+  server.sendHeader("X-Log-Status", dbgStatusOn ? "1" : "0");
+  server.sendHeader("X-Log-Uptime", String(millis() / 1000));
+  server.send(200, "text/plain", text);
+}
+
+static void handleSteamTest() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  if (server.hasArg("p")) {
+    bool pulses = server.hasArg("on") && server.hasArg("every") && server.hasArg("n");
+    steamTestCommand(server.arg("p").toInt(), pulses, server.arg("on").toInt(),
+                     server.arg("every").toInt(), server.arg("n").toInt());
+  }
+  char out[48];
+  snprintf(out, sizeof(out), "{\"p\":%d,\"steam\":%s}", steamTestPowerNow(), inSteamMode() ? "true" : "false");
+  server.send(200, "application/json", out);
+}
+
+void setupServerRoutes() {
+
+  server.on("/upload", HTTP_POST, []() {
+    // This runs *after* handleUpload finishes
+    server.sendHeader("Location", "/upload.html?success=1");
+    server.send(303);
+  }, handleUpload);
+
+  server.on("/", HTTP_GET, []() {
+    // app.html is the brew screen; the classic page stays at /index.html and is
+    // the fallback on a card that has no app.html.
+    File file = SD.open("/app.html");
+    if (!file) file = SD.open("/index.html");
+    if (!file) {
+      server.send(500, "text/plain", "File not found");
+      return;
+    }
+    server.streamFile(file, "text/html");
+    file.close();
+  });
+
+  server.on("/getConfig", HTTP_GET, []() {
+
+    File file = SD.open("/config.json", FILE_READ);
+
+    if (!file) {
+      Log.println("Failed to open config.json");
+      server.send(500, "text/plain", "Config not found");
+      return;
+    }
+
+    server.streamFile(file, "application/json");
+
+    file.close();
+
+  });
+
+  server.on("/saveConfig", HTTP_POST, []() {
+
+    StaticJsonDocument<1024> doc;
+
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "text/plain", "Invalid JSON");
+      return;
+    }
+
+    // Check every value first (offset first, the temperatures depend on it)
+    bool fixed = false;
+    float newOffset  = cfgValue(doc, "offset",        0,  15,   8, offset, fixed);
+    float newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
+    float newKi      = cfgValue(doc, "Ki",            0, 200,   3, Ki, fixed);
+    float newKd      = cfgValue(doc, "Kd",            0, 200,  40, Kd, fixed);
+    float newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
+    float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
+    float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
+    float newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
+    float newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
+    float newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
+
+    // The config page does not send the recipe from the brew screen: keep it
+    if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
+    if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
+    if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
+    if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
+
+    // Remove old config
+    SD.remove("/config.json");
+
+    File file = SD.open("/config.json", FILE_WRITE);
+
+    if (!file) {
+      server.send(500, "text/plain", "Write failed");
+      return;
+    }
+
+    serializeJson(doc, file);
+    file.close();
+
+    // Apply the checked values
+    Kp = newKp;
+    Ki = newKi;
+    Kd = newKd;
+    myPID.SetTunings(Kp, Ki, Kd);
+
+    offset        = newOffset;
+    targetWeight  = newTarget;
+    weightOffset  = newWOffset;
+    setpointBoot  = newSet + offset;
+    steamSetpoint = newSteam + offset;
+    setpoint      = steamMode ? steamSetpoint : setpointBoot;
+    shotBoostC    = newBoost;
+    shotBoostSecs = (int)newBoostS;
+    PIDonly       = doc["PIDonly"] | PIDonly;
+    bleScaleOn    = doc["bleScale"] | true;
+    weightStopOn  = doc["weightStop"] | true;
+
+    Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
+
+    server.send(200, "text/plain", fixed ? "Saved (some values reset to defaults)" : "Saved");
+
+  });
+
+  server.on("/applyTheme", HTTP_GET, handleApplyTheme);
+  server.on("/getCurrentTheme", HTTP_GET, getCurrentTheme);
+  server.on("/adjust", handleAdjust);
+  server.on("/temp", handleTemp);
+  server.on("/getValues", handleGetValues);
+  server.on("/scaleSearch", HTTP_POST, []() {
+    scaleSearchRequested = true;
+    server.send(200, "text/plain", "ok");
+  });
+  server.on("/pressure", handlePressure);
+  server.on("/listFiles", HTTP_GET, handleListFiles);
+  server.on("/delete", HTTP_GET, handleDelete);
+
+  server.on("/log", HTTP_GET, []() {
+    server.send_P(200, "text/html", LOG_PAGE);
+  });
+  server.on("/logData", HTTP_GET, handleLogData);
+  server.on("/steamtest", HTTP_GET, handleSteamTest);
+#if SHOT_TEST
+  // Bench only (-DSHOT_TEST=1): a synthetic 30 s shot through the real recorder.
+  server.on("/shotTest", HTTP_GET, []() {
+    shotRec.start({93, 9, 8, 3, 0, 36, 4});
+    for (uint32_t t = 0; t <= 30000; t += 250) {
+      float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
+      float p = t < 8000 ? 3.0f : 9.0f;
+      shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0);
+      if (t == 27000) shotRec.pumpStopped(t);
+    }
+    shotRec.finish(30000);
+    shotRec.saveIfPending();
+    server.send(200, "text/plain", "ok");
+  });
+#endif
+  // The pages send the phone's clock so saved shots get a date (no RTC, no internet).
+  server.on("/setTime", HTTP_GET, []() {
+    uint32_t epoch = strtoul(server.arg("epoch").c_str(), nullptr, 10);
+    if (epoch > 1700000000) ShotRecorder::setClock(epoch);
+    server.send(200, "text/plain", ShotRecorder::clockValid() ? "1" : "0");
+  });
+  server.on("/logStatus", HTTP_GET, []() {
+    dbgStatusOn = server.arg("on") == "1";
+    Log.printf("[log] status line %s\n", dbgStatusOn ? "on" : "off");
+    server.send(200, "text/plain", dbgStatusOn ? "1" : "0");
+  });
+
+  server.onNotFound(handleFileRequest);
+
+}

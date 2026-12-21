@@ -1,5 +1,5 @@
 // Bench test for WeightArm.h, no machine needed:
-//   g++ -std=c++17 -I../.. test.cpp -o weight-arm-test && ./weight-arm-test
+//   g++ -std=c++17 -I../../src test.cpp -o weight-arm-test && ./weight-arm-test
 
 #include "WeightArm.h"
 #include <cmath>
