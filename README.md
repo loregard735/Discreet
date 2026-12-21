@@ -133,9 +133,6 @@ It is not in the SD card's files: open it in a browser or upload it yourself.
   window). The box at the top holds the machine's address, `discreet.local` (use
   the IP from `/log` if that does not resolve). *Carregar da máquina* reads the
   profiles on the SD card; *Enviar para a máquina* saves them there.
-  The file only exists while the checkout is on a branch that has it: from `main`,
-  before the merge, take it from the branch instead:
-  `git show shot-profiles:profile-editor/index.html > ~/discreet-profiles.html`
 - **From the machine (and the Android app's *Profiles* tab):** copy the file as
   `profiles.html` (not `index.html`, that name is the classic page) and upload it on
   the *Arquivos* page (`/upload.html`); it is then at `/profiles.html` on the
