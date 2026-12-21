@@ -5,13 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Discreet · Profiles</title>
-<!--
-  Shot profile editor for the Discreet firmware. A page of its own: open this file in
-  a browser (it is not on the machine's SD card). It loads and saves /profiles.json on
-  the machine over HTTP (GET /profiles.json, POST /saveProfiles), or imports/exports
-  the JSON file. Format: see ProfileStore.h. The preview runs a JS copy of
-  ProfileEngine.h against a rough machine model: shapes, not real numbers.
--->
 <style>
 :root {
   --primary: #7a4a2a; --on-primary: #fff; --primary-container: #ffdcc6;
@@ -288,15 +281,54 @@ const EXAMPLES = [
 const withoutEnd = (phases) => { const i = phases.findIndex((f) => f.control === 'end'); return i < 0 ? phases : phases.slice(0, i); };
 const normalize = (d) => { for (const p of d.profiles) p.phases = withoutEnd(p.phases || []); return d; };
 
-const kept = (() => { const d = load(); return d && Array.isArray(d.profiles) ? normalize(d) : null; })();
-let doc = kept || { version: 1, profiles: structuredClone(EXAMPLES) };
+// sync:begin
+function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function planPull(local, remote, deleted = []) {
+  const byId = new Map(local.map((p) => [p.id, p]));
+  const out = { add: [], update: [], adopt: [] };
+  const adopted = new Set();
+  for (const r of remote) {
+    const l = byId.get(r.id);
+    if (l) {
+      if (!l.dirty && (r.updated || 0) > (l.updated || 0)) out.update.push(r.id);
+      continue;
+    }
+    if (deleted.includes(r.id)) continue;
+    const old = local.find((p) => p.legacy && !adopted.has(p.id) && p.name.trim() === String(r.name).trim());
+    if (old) { adopted.add(old.id); out.adopt.push({ id: old.id, remote: r.id }); }
+    else out.add.push(r.id);
+  }
+  return out;
+}
+
+function planPush(local, deleted) {
+  return { remove: [...deleted], save: local.filter((p) => p.dirty).map((p) => p.id) };
+}
+// sync:end
+
+const freshDoc = () => ({ version: 1, pristine: true, deleted: [],
+  profiles: structuredClone(EXAMPLES).map((p) => ({ ...p, id: newId(), updated: Date.now(), dirty: true })) });
+const kept = (() => {
+  const d = load();
+  if (!d || !Array.isArray(d.profiles)) return null;
+  normalize(d);
+  if (!Array.isArray(d.deleted)) d.deleted = [];
+  for (const p of d.profiles) if (!p.id) Object.assign(p, { id: newId(), updated: Date.now(), dirty: true, legacy: true });
+  return d;
+})();
+let doc = kept || freshDoc();
 let cur = 0;
 let focusPhase = -1;   // where a tapped condition goes
+localStorage.removeItem('discreet-unsent');
+save();
 
 function load() { try { return JSON.parse(localStorage.getItem('discreet-profiles')); } catch { return null; } }
-function save() { localStorage.setItem('discreet-profiles', JSON.stringify(doc)); setUnsent(true); }
-function setUnsent(v) { localStorage.setItem('discreet-unsent', v ? '1' : ''); }
+function save() { localStorage.setItem('discreet-profiles', JSON.stringify(doc)); }
 const P = () => doc.profiles[cur];
+function touch(p = P()) { p.dirty = true; p.updated = Date.now(); delete doc.pristine; }
 
 // What the firmware would refuse (ProfileStore.h parse + ProfileEngine.h validate)
 function problems(p) {
@@ -468,6 +500,7 @@ function renderAll() { renderList(); renderHeader(); renderScript(); updateSend(
 // After an edit. structural: the blocks must be rebuilt (not while typing in them)
 let previewTimer;
 function changed(structural, rebuild = false) {
+  touch();
   save();
   if (rebuild || structural) { renderScript(); renderList(); }
   updateSend();
@@ -476,8 +509,10 @@ function changed(structural, rebuild = false) {
 }
 function updateSend() {
   const bad = doc.profiles.filter(hasProblems);
-  $('sendBtn').disabled = !!bad.length || machineOffline;
-  $('sendBtn').title = bad.length ? 'Corrija: ' + bad.map((p) => p.name || '(sem nome)').join(', ') : '';
+  const pending = doc.deleted.length || doc.profiles.some((p) => p.dirty);
+  $('sendBtn').disabled = !!bad.length || machineOffline || !pending || sending;
+  $('sendBtn').title = bad.length ? 'Corrija: ' + bad.map((p) => p.name || '(sem nome)').join(', ')
+    : !pending ? 'Nada para enviar: a máquina já tem tudo' : '';
 }
 
 function addExit(i, type) {
@@ -603,35 +638,42 @@ function uniqueName(base) {
   return n;
 }
 $('newBtn').onclick = () => {
-  doc.profiles.push({ name: uniqueName('Novo profile'), targetWeight: null,
+  doc.profiles.push({ id: newId(), updated: Date.now(), dirty: true, name: uniqueName('Novo profile'), targetWeight: null,
     phases: [phase('pressure', { name: 'Pré-infusão', to: 3, exits: [ex('phaseTime', 8)] }), phase('pressure', { name: 'Extração', to: 9, exits: [ex('weightPct', 100)] })] });
-  cur = doc.profiles.length - 1; focusPhase = -1; save(); renderAll();
+  cur = doc.profiles.length - 1; focusPhase = -1; delete doc.pristine; save(); renderAll();
 };
 $('dupBtn').onclick = () => {
   const c = structuredClone(P()); c.name = uniqueName(c.name + ' cópia');
-  doc.profiles.splice(cur + 1, 0, c); cur++; save(); renderAll();
+  Object.assign(c, { id: newId(), updated: Date.now(), dirty: true }); delete c.legacy;
+  doc.profiles.splice(cur + 1, 0, c); cur++; delete doc.pristine; save(); renderAll();
 };
 $('delBtn').onclick = () => {
   if (!confirm(`Apagar “${P().name}”? (só some da máquina quando você enviar)`)) return;
-  doc.profiles.splice(cur, 1);
-  if (!doc.profiles.length) doc.profiles.push(structuredClone(EXAMPLES[0]));
-  cur = Math.min(cur, doc.profiles.length - 1); save(); renderAll();
+  const [gone] = doc.profiles.splice(cur, 1);
+  doc.deleted.push(gone.id);
+  if (!doc.profiles.length) doc.profiles.push({ ...structuredClone(EXAMPLES[0]), id: newId(), updated: Date.now(), dirty: true });
+  cur = Math.min(cur, doc.profiles.length - 1); delete doc.pristine; save(); renderAll();
 };
 
 // The JSON the firmware reads: only known keys, numbers or null
-function exportDoc() {
-  return { version: 1, profiles: doc.profiles.map((p) => ({
-    name: p.name.trim(), targetWeight: p.targetWeight ?? null,
+function exportProfile(p) {
+  return { id: p.id, updated: p.updated || 0, name: p.name.trim(), targetWeight: p.targetWeight ?? null,
     phases: p.phases.map((f) => ({ name: f.name.trim(), control: f.control, curve: f.curve, axis: f.axis,
       from: f.from ?? null, to: f.to ?? 0, limit: f.limit ?? null,
-      exits: f.exits.map((e) => ({ type: e.type, op: e.op, value: e.value })) })),
-  })) };
+      exits: f.exits.map((e) => ({ type: e.type, op: e.op, value: e.value })) })) };
+}
+const exportDoc = () => ({ version: 1, profiles: doc.profiles.map(exportProfile) });
+function readProfile(p) {
+  return { id: /^[0-9a-f]{8}$/.test(p.id) ? p.id : newId(), updated: Number(p.updated) || 0,
+    name: String(p.name ?? ''), targetWeight: p.targetWeight ?? null,
+    phases: withoutEnd(p.phases || []).map((f) => ({ ...phase(f.control in CONTROLS ? f.control : 'pressure'), ...f, exits: f.exits || [] })) };
 }
 function importDoc(d) {
   if (!d || !Array.isArray(d.profiles)) throw new Error('não é um profiles.json');
-  doc = { version: 1, profiles: d.profiles.map((p) => ({ name: String(p.name ?? ''), targetWeight: p.targetWeight ?? null,
-    phases: withoutEnd(p.phases || []).map((f) => ({ ...phase(f.control in CONTROLS ? f.control : 'pressure'), ...f, exits: f.exits || [] })) })) };
-  if (!doc.profiles.length) doc.profiles.push(structuredClone(EXAMPLES[0]));
+  const profiles = d.profiles.map((p) => ({ ...readProfile(p), updated: Date.now(), dirty: true }));
+  const ids = new Set(profiles.map((p) => p.id));
+  doc = { version: 1, deleted: doc.deleted.filter((id) => !ids.has(id)), profiles };
+  if (!doc.profiles.length) doc.profiles.push({ ...structuredClone(EXAMPLES[0]), id: newId(), updated: Date.now(), dirty: true });
   cur = 0; focusPhase = -1; save(); renderAll();
 }
 
@@ -679,23 +721,59 @@ async function machine(path, opts) {
 
 async function loadFromMachine() {
   try {
-    const d = await (await machine('/profiles.json')).json();
-    if (!d.profiles?.length) return toast('A máquina ainda não tem profiles: os daqui ficam como estão');
-    importDoc(d);
-    setUnsent(false);
-    toast(`${doc.profiles.length} profiles carregados da máquina`);
+    const r = await machine('/profiles');
+    if (!r.ok) return toast('A máquina recusou: ' + await r.text(), true);
+    const remote = (await r.json()).profiles || [];
+    const replace = doc.pristine && remote.length;
+    const plan = planPull(replace ? [] : doc.profiles, remote, doc.deleted);
+    const got = new Map(), failed = [];
+    for (const id of [...plan.add, ...plan.update]) {
+      try {
+        const res = await machine('/profile?id=' + id);
+        if (!res.ok) throw new Error(await res.text());
+        got.set(id, { ...readProfile(await res.json()), id, dirty: false });
+      } catch (err) { failed.push(`${remote.find((x) => x.id === id)?.name || id} (${err.message})`); }
+    }
+    const curId = P()?.id;
+    if (replace) { doc.profiles = []; delete doc.pristine; }
+    for (const { id, remote: rid } of plan.adopt) Object.assign(doc.profiles.find((p) => p.id === id), { id: rid });
+    for (const p of doc.profiles) delete p.legacy;
+    doc.profiles = doc.profiles.map((p) => (!p.dirty && got.get(p.id)) || p);
+    for (const id of plan.add) if (got.has(id)) doc.profiles.push(got.get(id));
+    if (!doc.profiles.length) doc.profiles = freshDoc().profiles;
+    cur = Math.max(0, doc.profiles.findIndex((p) => p.id === curId));
+    focusPhase = -1; save(); renderAll();
+    const n = plan.add.length + plan.update.length - failed.length;
+    if (failed.length) toast('Não deu para carregar: ' + failed.join(', '), true);
+    else toast(n ? `${n} profiles carregados da máquina` : remote.length ? 'Nada de novo na máquina' : 'A máquina ainda não tem profiles');
   } catch (err) { toast(err.message, true); }
 }
 $('loadBtn').onclick = loadFromMachine;
+
+let sending = false;
 $('sendBtn').onclick = async () => {
+  const plan = planPush(doc.profiles, doc.deleted), failed = [];
+  sending = true; updateSend();
   try {
-    // text/plain keeps it a "simple" request: no CORS preflight needed
-    const r = await machine('/saveProfiles', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(exportDoc()) });
-    const msg = await r.text();
-    if (!r.ok) return toast('A máquina recusou: ' + msg, true);
-    setUnsent(false);
-    toast('Enviado. Escolha o profile na tela de café.');
-  } catch (err) { toast(err.message, true); }
+    for (const id of plan.remove) {
+      const r = await machine('/deleteProfile?id=' + id);
+      if (r.ok || r.status === 404) doc.deleted = doc.deleted.filter((x) => x !== id);
+      else failed.push(`apagar ${id} (${await r.text()})`);
+    }
+    for (const id of plan.save) {
+      const p = doc.profiles.find((x) => x.id === id);
+      if (!p) continue;
+      const sent = p.updated;
+      // text/plain keeps it a "simple" request: no CORS preflight needed
+      const r = await machine('/profile', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(exportProfile(p)) });
+      if (r.ok) { if (p.updated === sent) p.dirty = false; delete p.legacy; }
+      else failed.push(`${p.name || '(sem nome)'} (${await r.text()})`);
+    }
+  } catch (err) { failed.push(err.message); }
+  sending = false;
+  save(); renderList(); updateSend();
+  if (failed.length) toast('Não enviados: ' + failed.join(', '), true);
+  else toast('Enviado. Escolha o profile na tela de café.');
 };
 
 let toastTimer;
@@ -908,8 +986,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => prev
 
 renderPalette();
 renderAll();
-const hasUnsentEdits = kept && localStorage.getItem('discreet-unsent');
-if ((servedByMachine || (inApp && appHost)) && !hasUnsentEdits) loadFromMachine();
+if (servedByMachine || (inApp && appHost)) loadFromMachine();
 if (machineOffline) toast('Máquina offline: as edições ficam no celular até você enviar');
 </script>
 </body>
