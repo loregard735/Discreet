@@ -3,6 +3,7 @@
 #include "Heater.h"
 #include "ProfileStore.h"
 #include "Pump.h"
+#include "Replay.h"
 #include "Shot.h"
 #include "WebLog.h"
 
@@ -42,25 +43,50 @@ void profilesBegin() {
   manualBar = constrain((float)pressuresetpoint, 0.0f, MANUAL_MAX_BAR);
 }
 
+static bool runsManual() {
+  ReplayMode r = replayMode();
+  return r == REPLAY_NONE ? manualOn : r == REPLAY_MANUAL;
+}
+
+static bool runsProfile() {
+  ReplayMode r = replayMode();
+  return r == REPLAY_NONE ? profileOn && !manualOn : r == REPLAY_PROFILE;
+}
+
+static prof::Profile &runningProfile() {
+  return replayMode() == REPLAY_PROFILE ? replayProfile() : activeProfile;
+}
+
+bool shotUsesProfileEngine() { return runsManual() || runsProfile(); }
+
+const prof::Profile *shotProfile() { return runsProfile() ? &runningProfile() : nullptr; }
+
 double shotTarget() {
+  if (replayMode() != REPLAY_NONE) return replayRecipe().targetWeight;
   return profileOn && !manualOn && !isnan(activeProfile.targetWeight) ? activeProfile.targetWeight : targetWeight;
 }
 
+double shotWeightOffset() {
+  return replayMode() != REPLAY_NONE ? replayRecipe().weightOffset : weightOffset;
+}
+
 float shotPressureTarget() {
-  return acDetected && (manualOn || profileOn) ? profilePump.pressureTarget() : (float)PressureTarget;
+  return acDetected && shotUsesProfileEngine() ? profilePump.pressureTarget() : (float)PressureTarget;
 }
 
 float shotPumpPressureTarget() {
   if (!shotPumpRunning()) return NAN;
-  if (manualOn) return manualBar;
-  if (profileOn) {
+  if (replayMode() == REPLAY_MANUAL) return replayTrace().targetAt(millis() - acDetectedTime);
+  if (runsManual()) return manualBar;
+  if (runsProfile()) {
     int i = profileRunner.phase();
-    if (profileRunner.ended() || i < 0 || activeProfile.phases[i].control != prof::CTRL_PRESSURE) return NAN;
+    if (profileRunner.ended() || i < 0 || runningProfile().phases[i].control != prof::CTRL_PRESSURE) return NAN;
     return profilePump.pressureTarget();
   }
-  if (preinftime > 0 && shotSeconds < preinftime) return (float)PrePressureSetpoint;
-  if (bloomtime > 0 && shotSeconds < preinftime + bloomtime) return NAN;
-  return (float)pressuresetpoint;
+  ClassicRecipe c = shotClassicRecipe();
+  if (c.preinfusion > 0 && shotSeconds < c.preinfusion) return (float)c.prePressure;
+  if (c.bloom > 0 && shotSeconds < c.preinfusion + c.bloom) return NAN;
+  return (float)c.pressure;
 }
 
 static prof::Sensors profileSensors(float cupWeight) {
@@ -77,8 +103,8 @@ static prof::Sensors profileSensors(float cupWeight) {
 
 static void logPhase(uint32_t shotMs) {
   int i = profileRunner.phase();
-  Log.printf("[profile] %.1f s: phase %d/%d '%s'\n", shotMs / 1000.0, i + 1, activeProfile.nPhases,
-             activeProfile.phases[i].name);
+  const prof::Profile &p = runningProfile();
+  Log.printf("[profile] %.1f s: phase %d/%d '%s'\n", shotMs / 1000.0, i + 1, p.nPhases, p.phases[i].name);
   shotRec.phaseMark(shotMs, i);
 }
 
@@ -86,12 +112,16 @@ void profileShotStart(float cupWeight) {
   profilePump.reset();
   profileFlow.reset();
   lastProfileTick = 0;
-  if (manualOn) {
+  if (replayMode() == REPLAY_MANUAL) {
+    Log.printf("[manual] replay curve: %u points, %.1f s\n", replayTrace().size(), replayTrace().endMs() / 1000.0);
+    return;
+  }
+  if (runsManual()) {
     Log.printf("[manual] shot starts at %.1f bar\n", manualBar);
     return;
   }
   prof::Sensors s = profileSensors(cupWeight);
-  profileRunner.start(&activeProfile, shotTarget(), s);
+  profileRunner.start(&runningProfile(), shotTarget(), s);
   logPhase(s.shotMs);
 }
 
@@ -101,7 +131,13 @@ bool profileShotStepUntilLastPhase(float cupWeight) {
   lastProfileTick = now;
   prof::Sensors s = profileSensors(cupWeight);
   prof::Command c{prof::CTRL_PRESSURE, manualBar, NAN, 0, false};
-  if (!manualOn) {
+  if (replayMode() == REPLAY_MANUAL) {
+    c.target = replayTrace().targetAt(s.shotMs);
+    if (isnan(c.target)) {
+      Log.printf("[manual] %.1f s: replay curve done, pump off\n", s.shotMs / 1000.0);
+      return true;
+    }
+  } else if (!runsManual()) {
     c = profileRunner.update(s);
     if (profileRunner.ended()) {
       Log.printf("[profile] %.1f s: last phase done, pump off\n", s.shotMs / 1000.0);

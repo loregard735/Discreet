@@ -9,6 +9,7 @@
 #include "Pins.h"
 #include "Profiles.h"
 #include "Pump.h"
+#include "Replay.h"
 #include "Steam.h"
 #include "WebLog.h"
 #include "WeightArm.h"
@@ -62,6 +63,12 @@ static float armedCupWeight() {
   return NAN;
 }
 
+ClassicRecipe shotClassicRecipe() {
+  if (replayMode() == REPLAY_NONE) return {preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint};
+  const ShotRecipe &r = replayRecipe();
+  return {r.preinfusion, r.prePressure, r.bloom, r.pressure};
+}
+
 bool shotPumpRunning() { return acDetected && !weightReached; }
 
 void valveRelayBegin() {
@@ -88,17 +95,22 @@ void shotLoop() {
       shotStarted = true;
       tareRequested = true;
       loadCellTareRequested = true;
-      preinftime = (bloomtime > 0 && preinftime < 5) ? 8 : preinftime;
+      replayShotStarted();
+      if (replayMode() == REPLAY_NONE) preinftime = (bloomtime > 0 && preinftime < 5) ? 8 : preinftime;
       weightSource = (bleScaleOn && scaleConnected) ? WEIGHT_BLE_SCALE : (loadCellValid ? WEIGHT_LOAD_CELL : WEIGHT_NONE);
       tareAcksAtStart = scaleTareAcks;
       weightArm.start(millis(), weightSource == WEIGHT_BLE_SCALE ? (float)scaleWeight : (float)loadCellWeight);
-      ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
-                   bloomtime, (float)shotTarget(), (float)weightOffset};
-      r.replayOf = NOT_A_REPLAY;
-      if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
-      else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
-      shotRec.start(r, profileOn && !manualOn ? &activeProfile : nullptr, nullptr);
-      if (manualOn || profileOn) profileShotStart(armedCupWeight());
+      if (replayMode() != REPLAY_NONE) {
+        shotRec.start(replayRecipe(), shotProfile(), nullptr);
+      } else {
+        ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
+                     bloomtime, (float)shotTarget(), (float)weightOffset};
+        r.replayOf = NOT_A_REPLAY;
+        if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
+        else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
+        shotRec.start(r, shotProfile(), nullptr);
+      }
+      if (shotUsesProfileEngine()) profileShotStart(armedCupWeight());
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
@@ -146,19 +158,20 @@ void shotLoop() {
         }
       }
 
-      if (manualOn || profileOn) {
+      const ClassicRecipe c = shotClassicRecipe();
+      if (shotUsesProfileEngine()) {
         if (profileShotStepUntilLastPhase(armedCupWeight())) stopPump();
       }
 
       // --- PRE-INFUSION ---
-      else if (preinftime > 0 && shotSeconds < preinftime) {
-      if (currentPressure <= PrePressureSetpoint - 1) {
+      else if (c.preinfusion > 0 && shotSeconds < c.preinfusion) {
+      if (currentPressure <= c.prePressure - 1) {
         pumppower = 255;
         pump.setBrightness(pumppower);
         pumpPowerSetPreinf = false;
       }
       else if (!pumpPowerSetPreinf) {
-         PressureTarget = PrePressureSetpoint;
+         PressureTarget = c.prePressure;
          pumppower = basePumpPowerForSetpoint(PressureTarget);
          pump.setBrightness(pumppower);
          pumpPowerSetPreinf = true;  // prevents running again
@@ -168,20 +181,20 @@ void shotLoop() {
       }
 
       // --- BLOOM ---
-      else if (bloomtime > 0 && shotSeconds < preinftime + bloomtime) {
+      else if (c.bloom > 0 && shotSeconds < c.preinfusion + c.bloom) {
       pumppower = 0;
       pump.setBrightness(pumppower);
       }
 
       // --- EXTRACTION ---
       else {
-      if (currentPressure < pressuresetpoint - 2) {
+      if (currentPressure < c.pressure - 2) {
         pumppower = 255;
         pump.setBrightness(pumppower);
         pumpPowerSetExtraction = false;
       }
       else if (!pumpPowerSetExtraction) {
-         PressureTarget = pressuresetpoint;
+         PressureTarget = c.pressure;
          pumppower = basePumpPowerForSetpoint(PressureTarget); // runs once
          pump.setBrightness(pumppower);
          pumpPowerSetExtraction = true;  // prevents it running again
@@ -193,7 +206,7 @@ void shotLoop() {
       float activeWeight = weightArm.cupWeight((weightSource == WEIGHT_BLE_SCALE) ? scaleWeight : loadCellWeight);
       if (!weightReached && weightStopOn && weightArm.armed() &&
           (weightSource == WEIGHT_BLE_SCALE || (weightSource == WEIGHT_LOAD_CELL && loadCellValid)) &&
-          shotElapsedMs > 1500 && activeWeight >= shotTarget() - weightOffset) {
+          shotElapsedMs > 1500 && activeWeight >= shotTarget() - shotWeightOffset()) {
         stopPump();
       }
 
@@ -219,6 +232,7 @@ void shotLoop() {
       weightReached = false;
       relayState = false;                    // <-- add
       digitalWrite(RELAY_PIN, !RELAY_ON);    // <-- add
+      replayShotEnded();
     }
   }
 }

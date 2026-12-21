@@ -22,6 +22,12 @@ extern WeightSource weightSource;
 
 extern ShotRecorder shotRec;
 
+struct ClassicRecipe {
+  int preinfusion, prePressure, bloom, pressure;
+};
+// The classic recipe of the shot running now: a replay's, else the brew screen's
+ClassicRecipe shotClassicRecipe();
+
 void valveRelayBegin();   // first thing at boot: valve closed
 void shotLoop();
 bool shotPumpRunning();

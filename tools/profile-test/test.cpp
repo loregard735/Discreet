@@ -4,6 +4,7 @@
 #include "ProfileEngine.h"
 #include "ProfileJson.h"
 #include "ManualTrace.h"
+#include "ReplayBody.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -232,11 +233,42 @@ static void manualTrace() {
   CHECK(near(m.targetAt(5555), 5));
 }
 
+static void replayBody() {
+  using namespace replaybody;
+  auto find = [](const char *s, const char *k) { return findTopKey(s, s + strlen(s), k); };
+  const char *b = "{\"label\":\"manualTrace [x\",\"profileDoc\":{\"manualTrace\":1},\"manualTrace\" : [[0,2]]}";
+  const char *v = find(b, "manualTrace");
+  CHECK(v && !strncmp(v, "[[0,2]]", 7));
+  CHECK(find("{\"a\":{\"manualTrace\":[]}}", "manualTrace") == nullptr);
+  CHECK(find("{\"a\":\"\\\"manualTrace\\\":[\"}", "manualTrace") == nullptr);
+  const char *n = find("{\"manualTrace\":null}", "manualTrace");
+  CHECK(n && isNullValue(n, n + 4));
+
+  ManualTrace m;
+  auto trace = [&](const char *s) { m.clear(); return parseTrace(s, s + strlen(s), m); };
+  CHECK(trace(" [ [0, 2] , [0.25,2.5],[1.5 ,9] ] ") == nullptr);
+  CHECK(m.size() == 3 && m.endMs() == 1500 && near(m.targetAt(250), 2.5f));
+  CHECK(trace("[]") != nullptr);
+  CHECK(trace("[[0,2],[0,3]]") != nullptr);
+  CHECK(trace("[[0,2],[1,9.5]]") != nullptr);
+  CHECK(trace("[[0,null]]") != nullptr);
+  CHECK(trace("[[0,2]") != nullptr);
+  CHECK(trace("[[0,2],]") != nullptr);
+  CHECK(trace("[[-1,2]]") != nullptr);
+  CHECK(trace("[[0,2,3]]") != nullptr);
+  CHECK(trace("[[1e999,2]]") != nullptr);
+
+  const Limit &temp = RECIPE_LIMITS[0], &pressure = RECIPE_LIMITS[1];
+  CHECK(recipeValueOk(temp, 93.5f) && !recipeValueOk(temp, 97) && !recipeValueOk(temp, NAN));
+  CHECK(recipeValueOk(pressure, 9) && !recipeValueOk(pressure, 9.5f) && !recipeValueOk(pressure, 2));
+}
+
 int main(int argc, char **argv) {
   bool v = argc > 1 && !strcmp(argv[1], "-v");
   units();
   jsonWriter();
   manualTrace();
+  replayBody();
   simulate(shot1(), 36, 4, v);
   simulate(shot2(), 36, 4, v);
   simulate(shot3(), 36, 4, v);

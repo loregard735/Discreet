@@ -19,7 +19,11 @@ String selectProfile(const String &name);
 
 void profilesBegin();
 
+// The shot running now, or the next one: a replay's parameters, else the brew screen's.
+bool shotUsesProfileEngine();
+const prof::Profile *shotProfile();   // nullptr: no profile (classic or manual)
 double shotTarget();
+double shotWeightOffset();
 
 float shotPressureTarget();
 

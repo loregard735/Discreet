@@ -13,6 +13,7 @@
 #include "ProfileStore.h"
 #include "Profiles.h"
 #include "Pump.h"
+#include "Replay.h"
 #include "Shot.h"
 #include "Steam.h"
 #include "WebLog.h"
@@ -203,8 +204,8 @@ static void handleAdjust() {
     pump.setBrightness(pumppower);
   }
   else if (var == "setpoint") {
-    setpoint = constrain(absSet ? (double)lroundf(fval) + offset : setpoint + val, 10 + offset, 96 + offset);
-    setpointBoot = setpoint;
+    setpointBoot = constrain(absSet ? (double)lroundf(fval) + offset : setpointBoot + val, 10 + offset, 96 + offset);
+    setpoint = brewSetpoint();
     steamMode = false;
   }
   else if (var == "steam") {
@@ -212,7 +213,7 @@ static void handleAdjust() {
     steamMode = true;
   }
   else if (var == "stopsteam") {
-    setpoint = setpointBoot;
+    setpoint = brewSetpoint();
     steamMode = false;
   }
   else if (var == "pressuresetpoint") {
@@ -252,7 +253,7 @@ static void handleGetValues() {
   lastPagePollAt = millis();
 
   StaticJsonDocument<1024> doc;
-  doc["setpoint"] = int(setpoint - offset);
+  doc["setpoint"] = int((steamMode ? setpoint : setpointBoot) - offset);
   doc["steamMode"] = (bool)steamMode;
   doc["preinftime"] = preinftime;
   doc["bloomtime"] = bloomtime;
@@ -291,13 +292,15 @@ static void handleGetValues() {
   doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
   doc["running"] = shotPumpRunning();
   doc["pressureTarget"] = shotPressureTarget();
-  if (profileOn) {
+  const prof::Profile *shown = replayMode() == REPLAY_PROFILE ? &replayProfile() : profileOn ? &activeProfile : nullptr;
+  if (shown) {
     doc["profileTarget"] = shotTarget();
-    doc["phases"] = activeProfile.nPhases;
+    doc["phases"] = shown->nPhases;
     int ph = acDetected ? profileRunner.phase() : -1;
     doc["phase"] = ph;
-    if (ph >= 0 && ph < activeProfile.nPhases) doc["phaseName"] = activeProfile.phases[ph].name;
+    if (ph >= 0 && ph < shown->nPhases) doc["phaseName"] = shown->phases[ph].name;
   }
+  if (replayArmed()) doc["replay"] = replayLabel();
 
   // Use a buffer to generate the JSON, then send it
   String response;
@@ -393,6 +396,23 @@ static void handleManual() {
   char out[48];
   snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
   server.send(200, "application/json", out);
+}
+
+static void handleReplay() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  if (server.method() == HTTP_GET) {
+    if (server.arg("cancel") == "1") replayCancel();
+    server.send(200, "text/plain", "OK");
+    return;
+  }
+  String err = replayArm(server.arg("plain"));
+  if (err.length()) {
+    Log.printf("[replay] rejected: %s\n", err.c_str());
+    server.send(400, "text/plain", err);
+    return;
+  }
+  server.send(200, "text/plain", "OK");
 }
 
 static void handlePressure() {
@@ -538,7 +558,7 @@ void setupServerRoutes() {
     weightOffset  = newWOffset;
     setpointBoot  = newSet + offset;
     steamSetpoint = newSteam + offset;
-    setpoint      = steamMode ? steamSetpoint : setpointBoot;
+    setpoint      = steamMode ? steamSetpoint : brewSetpoint();
     shotBoostC    = newBoost;
     shotBoostSecs = (int)newBoostS;
     PIDonly       = doc["PIDonly"] | PIDonly;
@@ -557,6 +577,9 @@ void setupServerRoutes() {
   server.on("/saveProfiles", HTTP_OPTIONS, handleCorsPreflight);
   server.on("/selectProfile", HTTP_GET, handleSelectProfile);
   server.on("/manual", HTTP_GET, handleManual);
+  server.on("/replay", HTTP_POST, handleReplay);
+  server.on("/replay", HTTP_GET, handleReplay);
+  server.on("/replay", HTTP_OPTIONS, handleCorsPreflight);
 
   server.on("/applyTheme", HTTP_GET, handleApplyTheme);
   server.on("/getCurrentTheme", HTTP_GET, getCurrentTheme);

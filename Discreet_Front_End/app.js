@@ -87,6 +87,9 @@ function render(d) {
     ? `A balança é procurada em ${Math.ceil(d.scaleWaitS / 60)} min.`
     : 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
 
+  $('replayBanner').hidden = !d.replay;
+  if (d.replay) $('replayText').textContent = `Replay armado: ${d.replay}`;
+
   const steam = d.steamMode;
   $('brewBtn').classList.toggle('selected', !steam);
   $('steamBtn').classList.toggle('selected', steam);
@@ -208,6 +211,13 @@ function searchScale() {
     scaleSearchAsked = false;
     console.error('Scale search failed', err);
   });
+}
+
+function cancelReplay() {
+  $('replayCancelBtn').disabled = true;
+  fetch('/replay?cancel=1', { cache: 'no-store' })
+    .catch(err => console.error('Replay cancel failed', err))
+    .finally(() => { $('replayCancelBtn').disabled = false; });
 }
 
 function adjust(variable, value) {
