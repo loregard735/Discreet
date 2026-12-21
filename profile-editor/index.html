@@ -46,7 +46,7 @@ header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bo
 .btn { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--outline-variant); font-weight: 600; font-size: 13px; white-space: nowrap; }
 .btn:hover { background: var(--surface-high); }
 .btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
-.btn.primary:disabled { opacity: .45; cursor: not-allowed; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.small { padding: 5px 10px; font-size: 12px; }
 
 /* ── Layout ── */
@@ -476,7 +476,7 @@ function changed(structural, rebuild = false) {
 }
 function updateSend() {
   const bad = doc.profiles.filter(hasProblems);
-  $('sendBtn').disabled = !!bad.length;
+  $('sendBtn').disabled = !!bad.length || machineOffline;
   $('sendBtn').title = bad.length ? 'Corrija: ' + bad.map((p) => p.name || '(sem nome)').join(', ') : '';
 }
 
@@ -651,11 +651,16 @@ const host = () => {
   const v = $('host').value.trim().replace(/\/+$/, '');
   return /^https?:\/\//.test(v) ? v : 'http://' + v;
 };
-const servedOverHttp = location.protocol === 'http:';
-$('host').hidden = servedOverHttp;
-$('host').value = servedOverHttp ? location.host : localStorage.getItem('discreet-host') || 'discreet.local';
-const noFiles = new URLSearchParams(location.search).has('nofiles');
-$('importBtn').hidden = $('exportBtn').hidden = noFiles;
+const params = new URLSearchParams(location.search);
+const inApp = params.has('app');
+const appHost = params.get('host') || '';
+const servedByMachine = location.protocol === 'http:' && !inApp;
+const machineOffline = inApp && !appHost;
+$('host').hidden = servedByMachine || inApp;
+$('host').value = inApp ? appHost : servedByMachine ? location.host : localStorage.getItem('discreet-host') || 'discreet.local';
+$('importBtn').hidden = $('exportBtn').hidden = params.has('nofiles');
+$('loadBtn').disabled = machineOffline;
+
 $('host').onchange = () => localStorage.setItem('discreet-host', $('host').value.trim());
 function conn(state) { $('connDot').className = 'dot' + (state === true ? ' on' : state === false ? ' err' : ''); }
 
@@ -904,7 +909,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => prev
 renderPalette();
 renderAll();
 const hasUnsentEdits = kept && localStorage.getItem('discreet-unsent');
-if (servedOverHttp && !hasUnsentEdits) loadFromMachine();
+if ((servedByMachine || (inApp && appHost)) && !hasUnsentEdits) loadFromMachine();
+if (machineOffline) toast('Máquina offline: as edições ficam no celular até você enviar');
 </script>
 </body>
 </html>

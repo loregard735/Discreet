@@ -133,11 +133,15 @@ It is not in the SD card's files: open it in a browser or upload it yourself.
   window). The box at the top holds the machine's address, `discreet.local` (use
   the IP from `/log` if that does not resolve). *Carregar da máquina* reads the
   profiles on the SD card; *Enviar para a máquina* saves them there.
-- **From the machine (and the Android app's *Profiles* tab):** copy the file as
-  `profiles.html` (not `index.html`, that name is the classic page) and upload it on
-  the *Arquivos* page (`/upload.html`); it is then at `/profiles.html` on the
-  machine's address. Opened that way it always talks to that machine, and loads its
-  profiles unless this browser has edits not sent yet.
+- **In the Android app:** the *Profiles* tab carries its own copy of the file
+  (`assets/profile-editor.html` in the app), so it opens with the machine off too.
+  Edits stay on the phone; *Carregar* and *Enviar* need the app connected to the
+  machine. Copy the file there again after changing it here.
+- **From the machine:** copy the file as `profiles.html` (not `index.html`, that
+  name is the classic page) and upload it on the *Arquivos* page (`/upload.html`);
+  it is then at `/profiles.html` on the machine's address. Opened that way it always
+  talks to that machine, and loads its profiles unless this browser has edits not
+  sent yet.
 - **Not from an `https://` host** (GitHub Pages and the like): the browser blocks
   an https page from calling the machine's `http://`. Only *Abrir JSON* / *Baixar
   JSON* would work, with the file uploaded by hand as `/profiles.json`.
