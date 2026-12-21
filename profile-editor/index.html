@@ -288,13 +288,14 @@ const EXAMPLES = [
 const withoutEnd = (phases) => { const i = phases.findIndex((f) => f.control === 'end'); return i < 0 ? phases : phases.slice(0, i); };
 const normalize = (d) => { for (const p of d.profiles) p.phases = withoutEnd(p.phases || []); return d; };
 
-let doc = (() => { const d = load(); return d && Array.isArray(d.profiles) ? normalize(d) : null; })()
-  || { version: 1, profiles: structuredClone(EXAMPLES) };
+const kept = (() => { const d = load(); return d && Array.isArray(d.profiles) ? normalize(d) : null; })();
+let doc = kept || { version: 1, profiles: structuredClone(EXAMPLES) };
 let cur = 0;
 let focusPhase = -1;   // where a tapped condition goes
 
 function load() { try { return JSON.parse(localStorage.getItem('discreet-profiles')); } catch { return null; } }
-function save() { localStorage.setItem('discreet-profiles', JSON.stringify(doc)); }
+function save() { localStorage.setItem('discreet-profiles', JSON.stringify(doc)); setUnsent(true); }
+function setUnsent(v) { localStorage.setItem('discreet-unsent', v ? '1' : ''); }
 const P = () => doc.profiles[cur];
 
 // What the firmware would refuse (ProfileStore.h parse + ProfileEngine.h validate)
@@ -650,7 +651,11 @@ const host = () => {
   const v = $('host').value.trim().replace(/\/+$/, '');
   return /^https?:\/\//.test(v) ? v : 'http://' + v;
 };
-$('host').value = localStorage.getItem('discreet-host') || 'discreet.local';
+const servedOverHttp = location.protocol === 'http:';
+$('host').hidden = servedOverHttp;
+$('host').value = servedOverHttp ? location.host : localStorage.getItem('discreet-host') || 'discreet.local';
+const noFiles = new URLSearchParams(location.search).has('nofiles');
+$('importBtn').hidden = $('exportBtn').hidden = noFiles;
 $('host').onchange = () => localStorage.setItem('discreet-host', $('host').value.trim());
 function conn(state) { $('connDot').className = 'dot' + (state === true ? ' on' : state === false ? ' err' : ''); }
 
@@ -667,20 +672,23 @@ async function machine(path, opts) {
   } finally { clearTimeout(t); }
 }
 
-$('loadBtn').onclick = async () => {
+async function loadFromMachine() {
   try {
     const d = await (await machine('/profiles.json')).json();
     if (!d.profiles?.length) return toast('A máquina ainda não tem profiles: os daqui ficam como estão');
     importDoc(d);
+    setUnsent(false);
     toast(`${doc.profiles.length} profiles carregados da máquina`);
   } catch (err) { toast(err.message, true); }
-};
+}
+$('loadBtn').onclick = loadFromMachine;
 $('sendBtn').onclick = async () => {
   try {
     // text/plain keeps it a "simple" request: no CORS preflight needed
     const r = await machine('/saveProfiles', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(exportDoc()) });
     const msg = await r.text();
     if (!r.ok) return toast('A máquina recusou: ' + msg, true);
+    setUnsent(false);
     toast('Enviado. Escolha o profile na tela de café.');
   } catch (err) { toast(err.message, true); }
 };
@@ -895,6 +903,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => prev
 
 renderPalette();
 renderAll();
+const hasUnsentEdits = kept && localStorage.getItem('discreet-unsent');
+if (servedOverHttp && !hasUnsentEdits) loadFromMachine();
 </script>
 </body>
 </html>
