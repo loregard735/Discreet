@@ -4,7 +4,7 @@
 // While a shot runs, loop() calls sample() every SAMPLE_MS; the samples stay in RAM
 // so the shot itself never waits on the SD card. When the shot ends, finish() marks
 // it ready and loop() calls saveIfPending(), which writes, in one go:
-//   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255]
+//   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255, pump pressure target bar|null]
 //                      + with a profile: "profile" and "phaseMarks" [[t s, phase index], ...]
 //   /shots/index.csv   one summary line per shot, read by history.html
 // Shot ids keep counting across reboots (NVS). Shots shorter than MIN_SHOT_MS
@@ -15,8 +15,11 @@
 #include <Preferences.h>
 #include <time.h>
 #include "WebLog.h"
+#include "ProfileJson.h"
 
 extern WebLog Log;
+
+constexpr int32_t NOT_A_REPLAY = -1;
 
 struct ShotRecipe {
   float brewTemp;      // C
@@ -27,6 +30,8 @@ struct ShotRecipe {
   float targetWeight;  // g
   float weightOffset;  // g
   char  profile[32];   // shot profile name, "" = classic recipe (pressure..bloom above)
+  int32_t replayOf;
+  char  replayLabel[32];
 };
 
 class ShotRecorder {
@@ -36,8 +41,11 @@ public:
   static const uint32_t MIN_SHOT_MS = 5000;
   static const uint8_t MAX_MARKS = 16;
 
-  void start(const ShotRecipe &r) {
+  void start(const ShotRecipe &r, const prof::Profile *ran, const char *ranId) {
     recipe = r;
+    hasRan = ran != nullptr;
+    if (hasRan) ran_ = *ran;
+    strlcpy(this->ranId, ranId ? ranId : "", sizeof(this->ranId));
     count = 0;
     lastSample = 0;
     pumpStopMs = 0;
@@ -49,11 +57,12 @@ public:
   }
 
   // t_ms since the shot started; weight NAN when there is no scale, temp NAN on a probe fault
-  void sample(uint32_t t_ms, float weight, float pressure, float temp, int pump) {
+  void sample(uint32_t t_ms, float weight, float pressure, float temp, int pump,
+              float pressureTarget) {
     if (!recording || count >= MAX_SAMPLES) return;
     if (count && t_ms - lastSample < SAMPLE_MS) return;
     lastSample = t_ms;
-    samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255)};
+    samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255), pressureTarget};
   }
 
   // A profile phase started at t_ms
@@ -111,7 +120,7 @@ public:
     printNum(f, armedMs < 0 ? NAN : armedMs / 1000.0f, 2);
     snprintf(buf, sizeof(buf),
              ",\"peakPressure\":%.1f,\"recipe\":{\"brewTemp\":%.0f,\"pressure\":%d,\"preinfusion\":%d,"
-             "\"prePressure\":%d,\"bloom\":%d,\"targetWeight\":%.0f,\"weightOffset\":%.0f},",
+             "\"prePressure\":%d,\"bloom\":%d,\"targetWeight\":%.1f,\"weightOffset\":%.1f},",
              peakP, recipe.brewTemp, recipe.pressure, recipe.preinfusion, recipe.prePressure,
              recipe.bloom, recipe.targetWeight, recipe.weightOffset);
     f.print(buf);
@@ -128,7 +137,25 @@ public:
       }
       f.print("],");
     }
-    f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\"],\"samples\":[");
+    if (hasRan) {
+      static char doc[6144];
+      size_t n = prof::writeJson(ran_, ranId[0] ? ranId : nullptr, doc, sizeof(doc));
+      if (n) {
+        f.print("\"profileDoc\":");
+        f.write((const uint8_t *)doc, n);
+        f.print(',');
+      } else {
+        Log.println("Shot: profile does not fit the profileDoc buffer, not stored");
+      }
+    }
+    if (recipe.replayOf != NOT_A_REPLAY) {
+      f.print("\"replayOf\":");
+      f.print(recipe.replayOf);
+      f.print(",\"replayLabel\":\"");
+      f.print(recipe.replayLabel);
+      f.print("\",");
+    }
+    f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\",\"pt\"],\"samples\":[");
     for (uint16_t i = 0; i < count; i++) {
       const Sample &s = samples[i];
       f.print(i ? ",[" : "[");
@@ -141,6 +168,8 @@ public:
       printNum(f, s.temp, 1);
       f.print(',');
       f.print(s.pump);
+      f.print(',');
+      printNum(f, s.pressureTarget, 1);
       f.print(']');
     }
     f.print("]}\n");
@@ -180,6 +209,7 @@ private:
     uint32_t t_ms;
     float weight, pressure, temp;
     uint8_t pump;
+    float pressureTarget;
   };
 
   struct Mark {
@@ -195,6 +225,9 @@ private:
   int32_t armedMs = -1;
   time_t epoch = 0;
   ShotRecipe recipe{};
+  prof::Profile ran_{};
+  bool hasRan = false;
+  char ranId[9] = "";
   bool recording = false;
   volatile bool pending = false;
 

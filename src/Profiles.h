@@ -23,5 +23,8 @@ double shotTarget();
 
 float shotPressureTarget();
 
+// NAN when the pump is not chasing a pressure (bloom, flow/power/pause phases, stopped).
+float shotPumpPressureTarget();
+
 void profileShotStart(float cupWeight);
 bool profileShotStepUntilLastPhase(float cupWeight);

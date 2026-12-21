@@ -50,6 +50,19 @@ float shotPressureTarget() {
   return acDetected && (manualOn || profileOn) ? profilePump.pressureTarget() : (float)PressureTarget;
 }
 
+float shotPumpPressureTarget() {
+  if (!shotPumpRunning()) return NAN;
+  if (manualOn) return manualBar;
+  if (profileOn) {
+    int i = profileRunner.phase();
+    if (profileRunner.ended() || i < 0 || activeProfile.phases[i].control != prof::CTRL_PRESSURE) return NAN;
+    return profilePump.pressureTarget();
+  }
+  if (preinftime > 0 && shotSeconds < preinftime) return (float)PressureTarget;
+  if (bloomtime > 0 && shotSeconds < preinftime + bloomtime) return NAN;
+  return (float)PressureTarget;
+}
+
 static prof::Sensors profileSensors(float cupWeight) {
   unsigned long now = millis();
   prof::Sensors s;

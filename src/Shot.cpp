@@ -94,9 +94,10 @@ void shotLoop() {
       weightArm.start(millis(), weightSource == WEIGHT_BLE_SCALE ? (float)scaleWeight : (float)loadCellWeight);
       ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
                    bloomtime, (float)shotTarget(), (float)weightOffset};
+      r.replayOf = NOT_A_REPLAY;
       if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
       else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
-      shotRec.start(r);
+      shotRec.start(r, profileOn && !manualOn ? &activeProfile : nullptr, nullptr);
       if (manualOn || profileOn) profileShotStart(armedCupWeight());
     }
 
@@ -105,7 +106,8 @@ void shotLoop() {
       float w = weightSource == WEIGHT_BLE_SCALE ? (scaleConnected ? weightArm.cupWeight(scaleWeight) : NAN)
               : weightSource == WEIGHT_LOAD_CELL ? (loadCellValid ? weightArm.cupWeight(loadCellWeight) : NAN) : NAN;
       shotRec.sample(millis() - acDetectedTime, w, currentPressure,
-                     probeFault ? NAN : (float)(input - offset), pumppower);
+                     probeFault ? NAN : (float)(input - offset), pumppower,
+                     shotPumpPressureTarget());
     }
 
 
