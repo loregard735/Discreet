@@ -190,7 +190,6 @@ canvas { display: block; width: 100%; height: 260px; }
   <main>
     <section class="panel">
       <div class="phead">
-        <label class="field" hidden>Nome<input class="name" id="pname" maxlength="28" spellcheck="false"></label>
         <label class="field">Peso alvo (g)<input class="num" id="ptarget" type="number" min="1" max="100" step="0.5" placeholder="da tela"></label>
       </div>
       <div class="script" id="script"></div>
@@ -259,7 +258,7 @@ const phase = (control, o = {}) => ({
 
 // The three profiles of the first request
 const EXAMPLES = [
-  { name: 'Exemplo · Pré-infusão e fluxo', targetWeight: 44, phases: [
+  { name: 'Exemplo · Pré-infusão/fluxo', targetWeight: 44, phases: [
     phase('pressure', { name: 'Pré-infusão', to: 2, exits: [ex('weight', 0.5), ex('phaseTime', 25)] }),
     phase('pause', { name: 'Bloom', exits: [ex('phaseTime', 30)] }),
     phase('power', { name: 'Subida', to: 100, limit: 9, exits: [ex('pressure', 6)] }),
@@ -411,7 +410,7 @@ function renameInput(p) {
     if (save && name && name !== p.name) { p.name = name; touch(p); changed(false); }
     renderAll();
   };
-  const input = h('input', { class: 'lname', value: p.name, maxlength: 28, spellcheck: 'false', 'aria-label': 'Nome do profile',
+  const input = h('input', { class: 'lname', value: p.name, maxlength: 28, spellcheck: 'false', 'aria-label': 'Nome do perfil',
     onkeydown: (e) => {
       if (e.key === 'Enter') { e.preventDefault(); finish(true); }
       else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
@@ -438,7 +437,6 @@ function renderList() {
 }
 
 function renderHeader() {
-  $('pname').value = P().name;
   $('ptarget').value = P().targetWeight ?? '';
 }
 
@@ -663,8 +661,6 @@ function dragTarget(e, kind) {
 // =============================================================================
 // Profiles list, header, files, machine
 // =============================================================================
-$('pname').addEventListener('input', (e) => { P().name = e.target.value; changed(false); renderList(); });
-$('pname').addEventListener('change', () => changed(true));
 $('ptarget').addEventListener('input', (e) => { P().targetWeight = num(e.target.value); changed(false); });
 $('ptarget').addEventListener('change', () => changed(true));
 
