@@ -58,9 +58,9 @@ float shotPumpPressureTarget() {
     if (profileRunner.ended() || i < 0 || activeProfile.phases[i].control != prof::CTRL_PRESSURE) return NAN;
     return profilePump.pressureTarget();
   }
-  if (preinftime > 0 && shotSeconds < preinftime) return (float)PressureTarget;
+  if (preinftime > 0 && shotSeconds < preinftime) return (float)PrePressureSetpoint;
   if (bloomtime > 0 && shotSeconds < preinftime + bloomtime) return NAN;
-  return (float)PressureTarget;
+  return (float)pressuresetpoint;
 }
 
 static prof::Sensors profileSensors(float cupWeight) {

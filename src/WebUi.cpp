@@ -579,11 +579,14 @@ void setupServerRoutes() {
 #if SHOT_TEST
   // Bench only (-DSHOT_TEST=1): a synthetic 30 s shot through the real recorder.
   server.on("/shotTest", HTTP_GET, []() {
-    shotRec.start({93, 9, 8, 3, 0, 36, 4});
+    ShotRecipe r{93, 9, 8, 3, 0, 36, 4};
+    r.replayOf = NOT_A_REPLAY;
+    shotRec.start(r, nullptr, nullptr);
     for (uint32_t t = 0; t <= 30000; t += 250) {
       float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
       float p = t < 8000 ? 3.0f : 9.0f;
-      shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0);
+      shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0,
+                     t < 8000 ? 3.0f : 9.0f);
       if (t == 27000) shotRec.pumpStopped(t);
     }
     shotRec.finish(30000);
