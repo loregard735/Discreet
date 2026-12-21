@@ -209,6 +209,21 @@ String brewTemp;
 bool steaming = false;
 double steamSetpoint;
 
+int steamTestPower = 0;
+unsigned long pulseOnMs = 0, pulseEveryMs = 0, pulseStart = 0;
+int pulseCount = 0;
+const unsigned long STEAM_LOG_MS = 100;
+const unsigned long STEAM_PUMP_MAX_MS = 60000;
+const unsigned long PUMP_SWITCH_ON_WINDOW_MS = 300;
+const unsigned long PUMP_SWITCH_OFF_MS = 1000;
+const unsigned long SHOT_PRESSURE_SETTLE_MS = 500;
+int pressureRaw = 0;
+int pressureRawAvg = 0;
+bool steamTestTimedOut = false;
+bool steamLeverHeld = false;
+volatile bool steamMode = false;
+bool inSteamMode() { return steamMode; }
+
 //Other Variables
 int offset = 9; // Due to probe location. If you ask for 100 you will get 91, tune this variable.
 int preinftime = 8;
@@ -432,12 +447,15 @@ void handleAdjust() {
   else if (var == "setpoint") {
     setpoint = constrain(absSet ? (double)lroundf(fval) + offset : setpoint + val, 10 + offset, 96 + offset);
     setpointBoot = setpoint;
+    steamMode = false;
   }
   else if (var == "steam") {
     setpoint = steamSetpoint;
+    steamMode = true;
   }
-    else if (var == "stopsteam") {
+  else if (var == "stopsteam") {
     setpoint = setpointBoot;
+    steamMode = false;
   }
   else if (var == "pressuresetpoint") {
     pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);
@@ -518,6 +536,7 @@ void handleGetValues() {
   
   StaticJsonDocument<512> doc;
   doc["setpoint"] = int(setpoint - offset);
+  doc["steamMode"] = (bool)steamMode;
   doc["preinftime"] = preinftime;
   doc["bloomtime"] = bloomtime;
   doc["pressure"] = currentPressure;
@@ -658,25 +677,20 @@ void driveSSR() {
 
 void GetPressure(){
 
-  if (!acDetected || relayState) { //Dont read pressure when not pulling a shot, or once the valve relay has fired. Pressure sensor is before the solenoid so will show boiler pressure.
+  if (acDetected && millis() - acDetectedTime < SHOT_PRESSURE_SETTLE_MS) {
     currentPressure = 0;
     return;
   }
 
-  if (elapsedTime < 500) { //Dont read pressure for the first .5 seconds to let pressure build up escape
-    currentPressure = 0;
-    return;
+  unsigned long n = millis();
+  if (n - LastPressCall >= PRESS_INTERVAL) {
+    LastPressCall = n;
+    pressureRaw = analogRead(pressurepin);
+    long sum = 0;
+    for (int i = 0; i < 16; i++) sum += analogRead(pressurepin);
+    pressureRawAvg = sum / 16;
+    currentPressure = round(pressureRawAvg * (maxPressure / 4095.0) * 100) / 100.0;
   }
-
-  unsigned long Pnow = millis();
-
-  if (Pnow - LastPressCall >= PRESS_INTERVAL) {
-    LastPressCall = Pnow; 
-    int raw = analogRead(pressurepin);
-    currentPressure = (raw * (maxPressure / 4095.0));
-    currentPressure = round(currentPressure * 100) / 100.0;  // Limit to 2 decimals
-  }
-
 }
 
 String getContentType(String filename) {
@@ -796,7 +810,7 @@ void setupServerRoutes() {
     float newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
     float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
     float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
-    float newSteam   = cfgValue(doc, "steamSetpoint", 120, 150, 135, steamSetpoint - offset, fixed);
+    float newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
 
     // The config page does not send the recipe from the brew screen: keep it
     if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
@@ -826,9 +840,9 @@ void setupServerRoutes() {
     offset        = newOffset;
     targetWeight  = newTarget;
     weightOffset  = newWOffset;
-    setpoint      = newSet + offset;
-    setpointBoot  = setpoint;   // otherwise leaving steam mode went back to the old one
+    setpointBoot  = newSet + offset;
     steamSetpoint = newSteam + offset;
+    setpoint      = steamMode ? steamSetpoint : setpointBoot;
     PIDonly       = doc["PIDonly"] | PIDonly;
     bleScaleOn    = doc["bleScale"] | true;
     weightStopOn  = doc["weightStop"] | true;
@@ -856,6 +870,7 @@ void setupServerRoutes() {
     server.send_P(200, "text/html", LOG_PAGE);
   });
   server.on("/logData", HTTP_GET, handleLogData);
+  server.on("/steamtest", HTTP_GET, handleSteamTest);
 #if SHOT_TEST
   // Bench only (-DSHOT_TEST=1): a synthetic 30 s shot through the real recorder.
   server.on("/shotTest", HTTP_GET, []() {
@@ -1037,6 +1052,85 @@ void wifiKeepAlive() {
   WiFi.begin(ssid.c_str(), password.c_str());
 }
 
+void steamTest() {
+  static bool wasSteam = false;
+  static unsigned long lastLow = 0, lastLog = 0, pumpOnSince = 0;
+  static bool pumpOn = false;
+  static int lastPower = -1;
+
+  unsigned long now = millis();
+  if (digitalRead(syncPin) == LOW) lastLow = now;
+  bool ac = now - lastLow < PUMP_SWITCH_ON_WINDOW_MS;
+  if (steamLeverHeld && now - lastLow > PUMP_SWITCH_OFF_MS) {
+    steamLeverHeld = false;
+    Log.println("[steam] pump switch off: shots allowed again");
+  }
+
+  bool steam = inSteamMode() && !acDetected;
+  if (steam && ac) steamLeverHeld = true;
+  if (!steam) {
+    if (wasSteam) { light.setBrightness(0); Log.println("[steam] test off"); }
+    wasSteam = false;
+    return;
+  }
+  if (!wasSteam) {
+    Log.println("[steam] test on: ms,tempC,bar,raw,rawAvg16,ac,power");
+    wasSteam = true;
+    pumpOn = false;
+    lastPower = -1;
+    steamTestTimedOut = false;
+  }
+
+  bool phaseOn = true;
+  if (pulseCount > 0) {
+    unsigned long dt = now - pulseStart;
+    if (dt >= (unsigned long)pulseCount * pulseEveryMs) {
+      Log.printf("[steam] %d pulses done\n", pulseCount);
+      pulseCount = 0;
+      steamTestPower = 0;
+    }
+    phaseOn = dt % pulseEveryMs < pulseOnMs;
+  }
+  bool want = ac && steamTestPower > 0 && phaseOn && !steamTestTimedOut;
+  if (want && !pumpOn) pumpOnSince = now;
+  if (want && now - pumpOnSince > STEAM_PUMP_MAX_MS) {
+    steamTestTimedOut = true;
+    want = false;
+    Log.println("[steam] pump on for 60 s: stopped, set p again to resume");
+  }
+  int power = want ? steamTestPower : 0;
+  if (power != lastPower) { light.setBrightness(power); lastPower = power; }
+  pumpOn = want;
+
+  if (now - lastLog >= STEAM_LOG_MS) {
+    lastLog = now;
+    Log.printf("[steam] %lu,%.1f,%.2f,%d,%d,%d,%d\n", now, input - offset, currentPressure,
+               pressureRaw, pressureRawAvg, ac ? 1 : 0, pumpOn ? steamTestPower : 0);
+  }
+}
+
+void handleSteamTest() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  if (server.hasArg("p")) {
+    steamTestPower = constrain(server.arg("p").toInt(), 0, 255);
+    pulseCount = 0;
+    if (steamTestPower > 0 && server.hasArg("on") && server.hasArg("every") && server.hasArg("n")) {
+      pulseOnMs    = constrain(server.arg("on").toInt(), 20, 5000);
+      pulseEveryMs = constrain(server.arg("every").toInt(), (int)pulseOnMs + 20, 60000);
+      pulseCount   = constrain(server.arg("n").toInt(), 1, 50);
+      pulseStart   = millis();
+      Log.printf("[steam] power %d, %d pulses of %lu ms every %lu ms\n",
+                 steamTestPower, pulseCount, pulseOnMs, pulseEveryMs);
+    } else {
+      Log.printf("[steam] power %d\n", steamTestPower);
+    }
+    steamTestTimedOut = false;
+  }
+  char out[48];
+  snprintf(out, sizeof(out), "{\"p\":%d,\"steam\":%s}", steamTestPower, inSteamMode() ? "true" : "false");
+  server.send(200, "application/json", out);
+}
+
 void steam(){
 
   if (input > steamSetpoint - 5 && !steaming){
@@ -1196,7 +1290,7 @@ void scaleNotify(NimBLERemoteCharacteristic* c, uint8_t* d, size_t len, bool isN
 
 class ScaleScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* dev) override {
-    if (!bleScaleOn || scaleTarget || scaleConnected) return;
+    if (!bleScaleOn || inSteamMode() || scaleTarget || scaleConnected) return;
     if (!dev->isConnectable()) return;
     // A scale already bonded to this ESP32 may advertise without the Timemore data
     // (directed advertising to its bonded central), so its address alone is enough.
@@ -1305,7 +1399,7 @@ void scaleTask(void* param) {
     }
     if (!scaleBleStarted) {
       tareRequested = false;
-      if (!bleScaleOn || (millis() < WIFI_ONLY_MS && !scaleSearchRequested)) {
+      if (!bleScaleOn || inSteamMode() || (millis() < WIFI_ONLY_MS && !scaleSearchRequested)) {
         vTaskDelay(pdMS_TO_TICKS(200));
         continue;
       }
@@ -1332,6 +1426,12 @@ void scaleTask(void* param) {
       }
       delete dev;
       scaleTarget = nullptr;
+    }
+    else if (inSteamMode()) {
+      if (NimBLEDevice::getScan()->isScanning()) {
+        NimBLEDevice::getScan()->stop();
+        Log.println("Scale: steam mode, search paused");
+      }
     }
     else if (!scaleConnected && !NimBLEDevice::getScan()->isScanning()) {
       if (!NimBLEDevice::getScan()->start(0, false)) Log.println("Scale: scan start FAILED");
@@ -1546,15 +1646,15 @@ void loop() {
   GetPressure();
   runPID();
   steam();
+  steamTest();
   debugStatus();
 
-  // AC detection
   bool leverAllowsShot = leverOffSinceBoot.allowsShot(digitalRead(syncPin));
   if (leverOffSinceBoot.leverWasOnAtBoot() && !leverOnAtBootLogged) {
     leverOnAtBootLogged = true;
     Log.println("[shot] lever on at boot: no shot until it is switched off");
   }
-  if (leverAllowsShot && !acDetected && !PIDonly) {
+  if (leverAllowsShot && !acDetected && !PIDonly && !inSteamMode() && !steamLeverHeld) {
     acDetectedTime = millis();
     acDetected = true;
   }

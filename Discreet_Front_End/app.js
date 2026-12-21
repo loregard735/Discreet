@@ -86,8 +86,7 @@ function render(d) {
     ? `A balança é procurada em ${Math.ceil(d.scaleWaitS / 60)} min.`
     : 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
 
-  // Mode: the firmware swaps setpoint to the steam setpoint (well above any brew temp)
-  const steam = d.setpoint > 100;
+  const steam = d.steamMode;
   $('brewBtn').classList.toggle('selected', !steam);
   $('steamBtn').classList.toggle('selected', steam);
 
