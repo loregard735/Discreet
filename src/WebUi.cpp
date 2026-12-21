@@ -287,6 +287,7 @@ static void handleGetValues() {
     doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
   doc["weightStop"] = weightStopOn;
   doc["profile"] = profileOn ? activeProfile.name : "";
+  doc["profileId"] = profileOn ? activeProfileId : "";
   doc["manual"] = manualOn;
   doc["manualBar"] = manualBar;
   doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
@@ -322,58 +323,63 @@ static void handleCorsPreflight() {
 
 static void handleProfiles() {
   sendCors();
-  String names, err;
-  int count = 0;
-  if (SD.exists(profstore::PATH)) err = profstore::check(profstore::PATH, names, count);
-  else names = "[]";
-  StaticJsonDocument<512> d;
-  d["active"] = profileOn ? activeProfile.name : "";
-  d["error"] = err;
-  String head;
-  serializeJson(d, head);
-  head.remove(head.length() - 1);
-  server.send(200, "application/json", head + ",\"names\":" + (err.length() ? "[]" : names) + "}");
+  String list;
+  profstore::list(list);
+  String out = "{\"active\":\"";
+  out += profileOn ? activeProfileId : "";
+  out += "\",\"profiles\":";
+  out += list;
+  out += "}";
+  server.send(200, "application/json", out);
 }
 
-static void handleProfilesFile() {
+static void handleProfile() {
   sendCors();
-  File f = SD.open(profstore::PATH, FILE_READ);
-  if (!f) { server.send(200, "application/json", "{\"version\":1,\"profiles\":[]}"); return; }
+  String id = server.arg("id");
+  if (!profstore::validId(id.c_str())) { server.send(400, "text/plain", "Invalid id"); return; }
+  File f = SD.open(String(profstore::DIR) + "/" + id + ".json", FILE_READ);
+  if (!f) { server.send(404, "text/plain", "Profile not found"); return; }
   server.streamFile(f, "application/json");
   f.close();
 }
 
-static void handleSaveProfiles() {
+static void handleSaveProfile() {
   sendCors();
   if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
   const String &body = server.arg("plain");
-  if (body.length() < 10 || body.length() > 60000) { server.send(400, "text/plain", "Empty or too large"); return; }
-  File out = SD.open("/profiles.tmp", FILE_WRITE);
-  if (!out) { server.send(500, "text/plain", "Cannot write the SD card"); return; }
-  bool ok = out.print(body) == body.length();
-  out.close();
-  String names, err;
-  int count = 0;
-  if (ok) err = profstore::check("/profiles.tmp", names, count);
-  if (!ok || err.length()) {
-    SD.remove("/profiles.tmp");
-    server.send(400, "text/plain", ok ? err : "Write failed");
-    return;
+  if (body.length() > 16000) { server.send(413, "text/plain", "Too large"); return; }
+  DynamicJsonDocument doc(profstore::DOC_SIZE);
+  if (!doc.capacity()) { server.send(500, "text/plain", "Out of memory"); return; }
+  DeserializationError e = deserializeJson(doc, body);
+  if (e) { server.send(400, "text/plain", String("Invalid JSON: ") + e.c_str()); return; }
+  JsonObjectConst o = doc.as<JsonObjectConst>();
+  if (o.isNull()) { server.send(400, "text/plain", "Body must be a JSON object"); return; }
+  String err = profstore::save(o);
+  if (err.length()) { server.send(400, "text/plain", err); return; }
+  const char *id = o["id"];
+  Log.printf("[profile] %s saved\n", id);
+  if (profileOn && !strcmp(id, activeProfileId)) selectProfile(id);
+  server.send(200, "text/plain", "OK");
+}
+
+static void handleDeleteProfile() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  String id = server.arg("id");
+  if (!profstore::validId(id.c_str())) { server.send(400, "text/plain", "Invalid id"); return; }
+  if (!profstore::remove(id.c_str())) { server.send(404, "text/plain", "Profile not found"); return; }
+  Log.printf("[profile] %s deleted\n", id.c_str());
+  if (profileOn && id == activeProfileId) {
+    selectProfile("");
+    recipeChanged();
   }
-  SD.remove(profstore::PATH);
-  if (!SD.rename("/profiles.tmp", profstore::PATH)) { server.send(500, "text/plain", "Rename failed"); return; }
-  Log.printf("[profile] %d profiles saved\n", count);
-  if (profileOn) {
-    String name = activeProfile.name;
-    if (selectProfile(name).length()) { profileOn = false; recipeChanged(); }
-  }
-  server.send(200, "text/plain", String("Saved ") + count + " profiles");
+  server.send(200, "text/plain", "OK");
 }
 
 static void handleSelectProfile() {
   sendCors();
   if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
-  String err = selectProfile(server.arg("name"));
+  String err = selectProfile(server.arg("id"));
   if (err.length()) { server.send(400, "text/plain", err); return; }
   recipeChanged();
   server.send(200, "text/plain", "OK");
@@ -532,7 +538,8 @@ void setupServerRoutes() {
     if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
     if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
     if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
-    if (!doc.containsKey("profile"))     doc["profile"]     = profileOn ? activeProfile.name : "";
+    doc["profileId"] = profileOn ? activeProfileId : "";
+    doc.remove("profile");
 
     // Remove old config
     SD.remove("/config.json");
@@ -572,9 +579,10 @@ void setupServerRoutes() {
   });
 
   server.on("/profiles", HTTP_GET, handleProfiles);
-  server.on("/profiles.json", HTTP_GET, handleProfilesFile);
-  server.on("/saveProfiles", HTTP_POST, handleSaveProfiles);
-  server.on("/saveProfiles", HTTP_OPTIONS, handleCorsPreflight);
+  server.on("/profile", HTTP_GET, handleProfile);
+  server.on("/profile", HTTP_POST, handleSaveProfile);
+  server.on("/profile", HTTP_OPTIONS, handleCorsPreflight);
+  server.on("/deleteProfile", HTTP_GET, handleDeleteProfile);
   server.on("/selectProfile", HTTP_GET, handleSelectProfile);
   server.on("/manual", HTTP_GET, handleManual);
   server.on("/replay", HTTP_POST, handleReplay);

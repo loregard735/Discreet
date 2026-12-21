@@ -1,5 +1,6 @@
 #include "Profiles.h"
 
+#include "ConfigFile.h"
 #include "Heater.h"
 #include "ProfileStore.h"
 #include "Pump.h"
@@ -9,7 +10,9 @@
 
 prof::Profile activeProfile;
 bool profileOn = false;
-String profileNameFromConfig;
+char activeProfileId[9] = "";
+String profileIdFromConfig;
+String profileNameFromOldConfig;
 prof::Runner profileRunner;
 prof::PumpCtl profilePump;
 prof::FlowMeter profileFlow;
@@ -19,27 +22,37 @@ float manualBar = 9;
 
 static unsigned long lastProfileTick = 0;
 
-String selectProfile(const String &name) {
-  if (!name.length()) {
+String selectProfile(const String &id) {
+  if (!id.length()) {
     profileOn = false;
+    activeProfileId[0] = '\0';
     Log.println("[profile] classic recipe");
     return "";
   }
   static prof::Profile p;
-  String err = profstore::load(name.c_str(), p);
+  String err = profstore::load(id.c_str(), p);
   if (err.length()) {
-    Log.printf("[profile] '%s' not loaded: %s\n", name.c_str(), err.c_str());
+    Log.printf("[profile] %s not loaded: %s\n", id.c_str(), err.c_str());
     return err;
   }
   activeProfile = p;
+  strlcpy(activeProfileId, id.c_str(), sizeof(activeProfileId));
   profileOn = true;
-  Log.printf("[profile] '%s': %d phases, target %s\n", activeProfile.name, activeProfile.nPhases,
+  Log.printf("[profile] '%s' (%s): %d phases, target %s\n", activeProfile.name, activeProfileId, activeProfile.nPhases,
              isnan(activeProfile.targetWeight) ? "from the brew screen" : String(activeProfile.targetWeight, 1).c_str());
   return "";
 }
 
 void profilesBegin() {
-  if (profileNameFromConfig.length()) selectProfile(profileNameFromConfig);
+  profstore::migrate();
+  if (profileIdFromConfig.length()) {
+    selectProfile(profileIdFromConfig);
+  } else if (profileNameFromOldConfig.length()) {
+    char id[profstore::ID_LEN + 1];
+    if (profstore::findByName(profileNameFromOldConfig.c_str(), id)) selectProfile(id);
+    else Log.printf("[profile] '%s' from config.json not found\n", profileNameFromOldConfig.c_str());
+    recipeChanged();
+  }
   manualBar = constrain((float)pressuresetpoint, 0.0f, MANUAL_MAX_BAR);
 }
 

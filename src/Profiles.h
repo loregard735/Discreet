@@ -6,7 +6,9 @@
 
 extern prof::Profile activeProfile;
 extern bool profileOn;
-extern String profileNameFromConfig;
+extern char activeProfileId[9];
+extern String profileIdFromConfig;
+extern String profileNameFromOldConfig;   // config.json without "profileId": the old "profile"
 extern prof::Runner profileRunner;
 extern prof::PumpCtl profilePump;
 extern prof::FlowMeter profileFlow;
@@ -15,7 +17,7 @@ extern bool manualOn;
 extern float manualBar;
 constexpr float MANUAL_MAX_BAR = 9;
 
-String selectProfile(const String &name);
+String selectProfile(const String &id);
 
 void profilesBegin();
 

@@ -113,12 +113,11 @@ let profileNames = null;
 async function loadProfiles() {
   try {
     const r = await (await fetch('/profiles', { cache: 'no-store' })).json();
-    profileNames = r.names || [];
+    profileNames = new Map((r.profiles || []).map(p => [p.id, p.name]));
     const sel = $('profileSelect');
     sel.length = 1;
-    for (const n of profileNames) sel.add(new Option(n, n));
+    for (const [id, name] of profileNames) sel.add(new Option(name, id));
     sel.value = r.active || '';
-    if (r.error) console.warn('profiles.json:', r.error);
   } catch (err) {
     console.error('Profiles failed', err);
   }
@@ -126,14 +125,13 @@ async function loadProfiles() {
 
 function renderProfile(d) {
   const sel = $('profileSelect');
-  const name = d.profile || '';
-  // A profile saved in the editor after this page loaded: fetch the list again
-  if (profileNames && name && !profileNames.includes(name)) { profileNames = null; loadProfiles(); }
-  if (document.activeElement !== sel && !sel.dataset.sent) sel.value = name;
+  const id = d.profileId || '';
+  if (profileNames && id && profileNames.get(id) !== d.profile) { profileNames = null; loadProfiles(); }
+  if (document.activeElement !== sel && !sel.dataset.sent) sel.value = id;
   sel.disabled = shot.running;
-  for (const r of document.querySelectorAll('.row.classic')) r.hidden = !!name;
-  $('profileInfo').hidden = !name;
-  if (name) {
+  for (const r of document.querySelectorAll('.row.classic')) r.hidden = !!id;
+  $('profileInfo').hidden = !id;
+  if (id) {
     $('profileInfoText').textContent = `${d.phases} fases · alvo ${fmt(d.profileTarget, 0)} g`
       + (d.profileTarget !== d.targetweight ? ' (do profile)' : '');
   }
@@ -143,7 +141,7 @@ $('profileSelect').addEventListener('change', async (e) => {
   const sel = e.target;
   sel.dataset.sent = '1';
   try {
-    const r = await fetch('/selectProfile?name=' + encodeURIComponent(sel.value));
+    const r = await fetch('/selectProfile?id=' + encodeURIComponent(sel.value));
     if (!r.ok) alert('Não deu para usar este profile: ' + (await r.text()));
   } catch (err) {
     console.error('Select failed', err);

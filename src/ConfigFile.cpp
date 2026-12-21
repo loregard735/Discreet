@@ -59,7 +59,8 @@ void loadSDConfig() {
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
     PrePressureSetpoint = constrain((int)(doc["prePressure"] | PrePressureSetpoint), 1, 9);
     bloomtime           = constrain((int)(doc["bloom"]       | bloomtime), 0, 20);
-    profileNameFromConfig       = (const char *)(doc["profile"] | "");
+    profileIdFromConfig = (const char *)(doc["profileId"] | "");
+    if (!doc.containsKey("profileId")) profileNameFromOldConfig = (const char *)(doc["profile"] | "");
 
     setpoint = setpoint + offset;
     setpointBoot = setpoint;
@@ -95,7 +96,8 @@ static void putRecipe(JsonDocument &doc) {
   doc["preinfusion"]  = preinftime;
   doc["prePressure"]  = PrePressureSetpoint;
   doc["bloom"]        = bloomtime;
-  doc["profile"]      = profileOn ? activeProfile.name : "";
+  doc["profileId"]    = profileOn ? activeProfileId : "";
+  doc.remove("profile");
 }
 
 // Rewrites config.json with the current recipe, keeping everything else in it

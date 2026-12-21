@@ -4,6 +4,7 @@
 #include "ProfileEngine.h"
 #include "ProfileJson.h"
 #include "ManualTrace.h"
+#include "ProfileIds.h"
 #include "ReplayBody.h"
 #include <cassert>
 #include <cstdio>
@@ -263,12 +264,39 @@ static void replayBody() {
   CHECK(recipeValueOk(pressure, 9) && !recipeValueOk(pressure, 9.5f) && !recipeValueOk(pressure, 2));
 }
 
+static void profileIds() {
+  using namespace profstore;
+  CHECK(validId("0a1b2c3d"));
+  CHECK(!validId("0A1B2C3D"));
+  CHECK(!validId("0a1b2c3"));
+  CHECK(!validId("0a1b2c3d4"));
+  CHECK(!validId("0a1b2c3g"));
+  CHECK(!validId("../x.jso"));
+  CHECK(!validId(""));
+  CHECK(!validId(nullptr));
+
+  char id[ID_LEN + 1];
+  formatId(0x1a2b, id);
+  CHECK(!strcmp(id, "00001a2b") && validId(id));
+  formatId(0xffffffffu, id);
+  CHECK(!strcmp(id, "ffffffff"));
+
+  CHECK(idFromFileName("/profiles/0a1b2c3d.json", id) && !strcmp(id, "0a1b2c3d"));
+  CHECK(idFromFileName("0a1b2c3d.json", id) && !strcmp(id, "0a1b2c3d"));
+  CHECK(!idFromFileName("/profiles/0a1b2c3d.tmp", id));
+  CHECK(!idFromFileName("/profiles/0A1B2C3D.json", id));
+  CHECK(!idFromFileName("/profiles/0a1b2c3d.json.bak", id));
+  CHECK(!idFromFileName("/profiles/abc.json", id));
+  CHECK(!idFromFileName(nullptr, id));
+}
+
 int main(int argc, char **argv) {
   bool v = argc > 1 && !strcmp(argv[1], "-v");
   units();
   jsonWriter();
   manualTrace();
   replayBody();
+  profileIds();
   simulate(shot1(), 36, 4, v);
   simulate(shot2(), 36, 4, v);
   simulate(shot3(), 36, 4, v);

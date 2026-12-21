@@ -144,12 +144,18 @@ It is not in the SD card's files: open it in a browser or upload it yourself.
   sent yet.
 - **Not from an `https://` host** (GitHub Pages and the like): the browser blocks
   an https page from calling the machine's `http://`. Only *Abrir JSON* / *Baixar
-  JSON* would work, with the file uploaded by hand as `/profiles.json`.
+  JSON* would work.
 
 Edits are kept in the browser between visits, but reach the machine only with
 *Enviar para a máquina*. Then pick the profile on the brew screen (the *Profile*
 card); *Receita clássica* goes back to the classic recipe. The choice is kept in
-`config.json` for the next boot.
+`config.json` (`"profileId"`) for the next boot.
+
+The machine keeps one file per profile in `/profiles/` on the SD card,
+`/profiles/<id>.json`, where `id` is 8 lowercase hex characters made by the editor and
+also kept inside the file with `"name"` and `"updated"`. A card from an older firmware,
+with every profile in one `/profiles.json`, is split into `/profiles/` on the first boot
+and the old file is kept as `/profiles.json.bak`.
 
 The file format is documented at the top of [src/ProfileStore.h](src/ProfileStore.h); the
 phase logic is [src/ProfileEngine.h](src/ProfileEngine.h), tested on the PC with
@@ -199,10 +205,11 @@ The ESP32 runs a local web server with the following endpoints:
 | `/delete` | GET | Delete a file: `?name=filename` |
 | `/applyTheme` | GET | Apply a theme: `?name=theme.css` |
 | `/getCurrentTheme` | GET | Returns the currently active theme name |
-| `/profiles` | GET | Profile names on the SD card and the selected one |
-| `/profiles.json` | GET | The profiles file (cross-origin allowed, for the editor) |
-| `/saveProfiles` | POST | Replace `/profiles.json` (body = the file); checked first, refused during a shot |
-| `/selectProfile` | GET | Use a profile for the next shots: `?name=Shot 1` (empty = classic recipe) |
+| `/profiles` | GET | `{"active":"<id>","profiles":[{"id","name","updated"},…]}` (cross-origin allowed, like the other profile routes) |
+| `/profile` | GET | One profile's file: `?id=0a1b2c3d` |
+| `/profile` | POST | Save one profile (body = the profile, with `id`, `name` and `updated`); checked first, refused during a shot |
+| `/deleteProfile` | GET | Delete a profile: `?id=0a1b2c3d`; if it was the selected one, back to the classic recipe. Refused during a shot |
+| `/selectProfile` | GET | Use a profile for the next shots: `?id=0a1b2c3d` (empty = classic recipe). Refused during a shot |
 
 ### Adjustable Variables via `/adjust`
 
