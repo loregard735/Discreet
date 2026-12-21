@@ -23,6 +23,12 @@ function loadConfig() {
       document.getElementById("Kd").value =
         data.Kd || 0;
 
+      document.getElementById("shotBoost").value =
+        data.shotBoost ?? 5;
+
+      document.getElementById("shotBoostSecs").value =
+        data.shotBoostSecs ?? 25;
+
       document.getElementById("setpoint").value =
         data.setpoint || 0;
 
@@ -73,6 +79,14 @@ function saveConfig() {
 
     Kd: Number(
       document.getElementById("Kd").value
+    ),
+
+    shotBoost: Number(
+      document.getElementById("shotBoost").value
+    ),
+
+    shotBoostSecs: Number(
+      document.getElementById("shotBoostSecs").value
     ),
 
     setpoint: Number(

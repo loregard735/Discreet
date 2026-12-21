@@ -173,7 +173,12 @@ static double readThermoCelsius() {
 double setpoint, input, output,setpointBoot;
 double Kp = 48.0, Ki = 8, Kd = 50.0;
 
-PID myPID(&input, &output, &setpoint, Kp, Ki, Kd, DIRECT);
+double shotBoostC = 5;
+int shotBoostSecs = 25;
+double pidTarget;
+bool shotBoosting = false;
+
+PID myPID(&input, &output, &pidTarget, Kp, Ki, Kd, DIRECT);
 
 //Pressure Variables
 int pressuresetpoint = 9;
@@ -643,22 +648,43 @@ void runPID() {
       Log.printf("[warn] thermocouple back: %.2f C\n", input);
     }
 
+    pidTarget = setpoint + shotBoost();
     fullPowerUntilProportionalBand();
     myPID.Compute();
   }
   if (!probeFault) driveSSR();
 }
 
+double shotBoost() {
+  double boost = 0;
+  if (acDetected && !inSteamMode() && shotBoostC > 0 && shotBoostSecs > 0) {
+    double left = 1.0 - (millis() - acDetectedTime) / (shotBoostSecs * 1000.0);
+    if (left > 0) boost = shotBoostC * left;
+  }
+  if (boost > 0) {
+    shotBoosting = true;
+  } else if (shotBoosting) {
+    shotBoosting = false;
+    if (myPID.GetMode() == AUTOMATIC) resetIntegralToHoldingPower();
+  }
+  return boost;
+}
+
 void fullPowerUntilProportionalBand() {
   double proportionalBand = constrain(255.0 / max(myPID.GetKp(), 1.0),
                                       MIN_PROPORTIONAL_BAND, MAX_PROPORTIONAL_BAND);
-  double error = setpoint - input;
+  double error = pidTarget - input;
   if (error > proportionalBand + FULL_POWER_HYSTERESIS) {
     if (myPID.GetMode() == AUTOMATIC) myPID.SetMode(MANUAL);
     output = 255;
   } else if (myPID.GetMode() == MANUAL && error <= proportionalBand) {
     handOverToPIDAtHoldingPower();
   }
+}
+
+void resetIntegralToHoldingPower() {
+  myPID.SetMode(MANUAL);
+  handOverToPIDAtHoldingPower();
 }
 
 void handOverToPIDAtHoldingPower() {
@@ -811,6 +837,8 @@ void setupServerRoutes() {
     float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
     float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
     float newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
+    float newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
+    float newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
 
     // The config page does not send the recipe from the brew screen: keep it
     if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
@@ -843,6 +871,8 @@ void setupServerRoutes() {
     setpointBoot  = newSet + offset;
     steamSetpoint = newSteam + offset;
     setpoint      = steamMode ? steamSetpoint : setpointBoot;
+    shotBoostC    = newBoost;
+    shotBoostSecs = (int)newBoostS;
     PIDonly       = doc["PIDonly"] | PIDonly;
     bleScaleOn    = doc["bleScale"] | true;
     weightStopOn  = doc["weightStop"] | true;
@@ -934,6 +964,8 @@ void loadSDConfig() {
     targetWeight = constrain((double)(doc["targetWeight"] | targetWeight), 0.0, TARGET_WEIGHT_MAX);
     weightOffset = doc["weightOffset"] | weightOffset; 
     steamSetpoint = doc["steamSetpoint"] | steamSetpoint;
+    shotBoostC    = constrain((double)(doc["shotBoost"] | shotBoostC), 0.0, 10.0);
+    shotBoostSecs = constrain((int)(doc["shotBoostSecs"] | shotBoostSecs), 0, 60);
     PIDonly = doc["PIDonly"] | PIDonly;
     bleScaleOn = doc["bleScale"] | true;
     weightStopOn = doc["weightStop"] | true;
@@ -1522,6 +1554,7 @@ void printConfig() {
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
     Log.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
   }
+  Log.printf("[cfg] shot boost +%.1f C fading over %d s\n", shotBoostC, shotBoostSecs);
   Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
 }
@@ -1532,7 +1565,7 @@ void debugStatus() {
   if (now - lastDbgTime < DBG_INTERVAL) return;
   lastDbgTime = now;
   Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
-                input, setpoint, output, probeFault ? " PROBE FAULT" : "",
+                input, pidTarget, output, probeFault ? " PROBE FAULT" : "",
                 currentPressure, PressureTarget, pumppower,
                 acDetected, elapsedTime / 1000.0,
                 weightSource == 2 ? loadCellWeight : scaleWeight, weightSource,

@@ -4,6 +4,8 @@
 	"Kp": 75,
 	"Ki": 3,
 	"Kd": 40,
+	"shotBoost": 5,
+	"shotBoostSecs": 25,
 	"setpoint": 93,
 	"targetWeight": 4,
 	"weightOffset": 4,

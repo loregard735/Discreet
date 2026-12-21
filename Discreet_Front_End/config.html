@@ -39,6 +39,14 @@
 
     <label for="Kd">Kd</label><br>
     <input id="Kd" type="number" step="any"><br><br>
+
+    <label for="shotBoost">Shot Boost (&deg;C)</label><br>
+    <input id="shotBoost" type="number" step="0.5" min="0" max="10">
+	<h3>Extra target temp when a shot starts, so the heater gets ahead of the cold water. 0 turns it off.</h3><br>
+
+    <label for="shotBoostSecs">Shot Boost Fade (s)</label><br>
+    <input id="shotBoostSecs" type="number" step="1" min="0" max="60">
+	<h3>Seconds for the boost to fade back to the brew temp.</h3><br>
 	
 	
 	<h2>Brew Settings</h2>
