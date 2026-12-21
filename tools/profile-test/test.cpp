@@ -1,0 +1,192 @@
+// Host tests for ProfileEngine.h: unit checks, then the three example profiles run
+// against a crude machine model (vibratory pump, puck, scale).
+//   g++ -std=c++17 -O1 -Wall -I. tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt [-v]
+#include "ProfileEngine.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+
+using namespace prof;
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+static bool near(float a, float b, float tol = 0.01f) { return fabsf(a - b) <= tol; }
+
+// ---- builders ----------------------------------------------------------------
+static Phase ph(const char *name, Control c, float to, Curve cv = CURVE_FLAT, Axis ax = AXIS_TIME,
+                float from = NAN, float limit = NAN) {
+  Phase p{};
+  strncpy(p.name, name, NAME_LEN - 1);
+  p.control = c; p.curve = cv; p.axis = ax; p.from = from; p.to = to; p.limit = limit;
+  return p;
+}
+static Phase &ex(Phase &p, ExitKind k, float v, bool below = false) {
+  p.exits[p.nExits++] = {(uint8_t)k, below, v};
+  return p;
+}
+static Profile profile(const char *name, float target, std::initializer_list<Phase> phases) {
+  Profile p{};
+  strncpy(p.name, name, NAME_LEN - 1);
+  p.targetWeight = target;
+  for (auto &x : phases) p.phases[p.nPhases++] = x;
+  return p;
+}
+
+// The three profiles from the request
+static Profile shot1() {
+  Phase a = ph("Pre-infusao", CTRL_PRESSURE, 2);   ex(a, EX_WEIGHT, 0.5); ex(a, EX_PHASE_TIME, 25);
+  Phase b = ph("Bloom", CTRL_PAUSE, 0);            ex(b, EX_PHASE_TIME, 30);
+  Phase c = ph("Subida", CTRL_POWER, 100, CURVE_FLAT, AXIS_TIME, NAN, 9); ex(c, EX_PRESSURE, 6);
+  Phase d = ph("5.5 bar", CTRL_PRESSURE, 5.5);     ex(d, EX_PHASE_TIME, 1);
+  Phase e = ph("5 bar", CTRL_PRESSURE, 5);         ex(e, EX_PHASE_TIME, 1);
+  Phase f = ph("Fluxo", CTRL_FLOW, 2, CURVE_FLAT, AXIS_TIME, NAN, 9); ex(f, EX_WEIGHT, 44);
+  Phase g = ph("Fim", CTRL_END, 0);
+  return profile("Shot 1", 44, {a, b, c, d, e, f, g});
+}
+static Profile shot2() {
+  Phase a = ph("Sino", CTRL_PRESSURE, 9, CURVE_BELL, AXIS_WEIGHT, 2); ex(a, EX_WEIGHT_PCT, 100);
+  Phase b = ph("Fim", CTRL_END, 0);
+  return profile("Shot 2", NAN, {a, b});
+}
+static Profile shot3() {
+  Phase a = ph("Fluxo 2", CTRL_FLOW, 2, CURVE_FLAT, AXIS_TIME, NAN, 6); ex(a, EX_WEIGHT_PCT, 60);
+  Phase b = ph("Declinio", CTRL_PRESSURE, 3, CURVE_LINEAR, AXIS_WEIGHT, NAN); ex(b, EX_WEIGHT_PCT, 100);
+  Phase c = ph("Fim", CTRL_END, 0);
+  return profile("Shot 3", NAN, {a, b, c});
+}
+
+// ---- unit checks ---------------------------------------------------------------
+static void units() {
+  CHECK(near(shape(CURVE_FLAT, 1, 5, 0.3f), 5));
+  CHECK(near(shape(CURVE_LINEAR, 1, 5, 0.5f), 3));
+  CHECK(near(shape(CURVE_EASE, 0, 1, 0.5f), 0.5f));
+  CHECK(near(shape(CURVE_BELL, 2, 9, 0.5f), 9));
+  CHECK(shape(CURVE_BELL, 2, 9, 0.0f) < 2.2f);
+  CHECK(shape(CURVE_BELL, 2, 9, 1.0f) < 2.2f);
+  CHECK(near(shape(CURVE_LINEAR, 1, 5, 2.0f), 5));   // clamped
+
+  char buf[96];
+  Profile ok = shot1();
+  CHECK(validate(ok, buf, sizeof buf)[0] == 0);
+  Profile bad = profile("x", NAN, {ph("ramp", CTRL_PRESSURE, 9, CURVE_LINEAR, AXIS_TIME, 0)});
+  CHECK(validate(bad, buf, sizeof buf)[0] != 0);
+  Profile none = profile("x", NAN, {});
+  CHECK(validate(none, buf, sizeof buf)[0] != 0);
+
+  // Time exits and a linear time ramp
+  Phase r = ph("ramp", CTRL_PRESSURE, 9, CURVE_LINEAR, AXIS_TIME, 1); ex(r, EX_PHASE_TIME, 10);
+  Profile pr = profile("r", 36, {r, ph("end", CTRL_END, 0)});
+  Runner run;
+  Sensors s{0, 0, NAN, NAN, 93, 0};
+  run.start(&pr, 36, s);
+  s.shotMs = 5000;
+  Command c = run.update(s);
+  CHECK(c.phase == 0 && near(c.target, 5));
+  s.shotMs = 10000;
+  c = run.update(s);   // exit hit -> enters "end"
+  CHECK(c.control == CTRL_END && run.ended());
+
+  // Weight exits are ignored without a scale
+  Phase w = ph("w", CTRL_PRESSURE, 9); ex(w, EX_WEIGHT, 5);
+  Profile pw = profile("w", 36, {w, ph("end", CTRL_END, 0)});
+  run.start(&pw, 36, s);
+  s.weight = NAN;
+  CHECK(run.update(s).phase == 0);
+  s.weight = 6;
+  CHECK(run.update(s).control == CTRL_END);
+
+  // "from" left empty starts from the measured value
+  Phase d = ph("d", CTRL_PRESSURE, 3, CURVE_LINEAR, AXIS_WEIGHT); ex(d, EX_WEIGHT, 20);
+  Profile pd = profile("d", 36, {d});
+  Sensors s2{0, 8, 10, 2, 93, 50};
+  run.start(&pd, 36, s2);
+  CHECK(near(run.update(s2).target, 8));
+  s2.weight = 15;
+  CHECK(near(run.update(s2).target, 5.5f));
+  s2.weight = 21;
+  run.update(s2);
+  CHECK(run.ended());   // last phase done, no explicit end
+
+  // Pump mapping
+  CHECK(PumpCtl::powerToDimmer(0) == 0);
+  CHECK(PumpCtl::powerToDimmer(100) == 255);
+  CHECK(PumpCtl::powerToDimmer(1) == 120);
+  CHECK(near(PumpCtl::basePower(9), 160));
+  CHECK(near(PumpCtl::basePower(3.5f), 141.5f));
+}
+
+// ---- machine model ---------------------------------------------------------------
+struct Machine {
+  float p = 0, basket = 0, absorbed = 0, cup = 0, cupFlow = 0;
+  void step(int dimmer, float dt) {
+    float frac = dimmer < 120 ? 0 : (dimmer - 110) / 145.0f;
+    float pmax = 15 * frac;
+    float q = frac <= 0 ? 0 : 7.0f * frac * fmaxf(0, 1 - p / pmax);   // pump, ml/s
+    // the first 8 ml fill the headspace (no pressure), then the puck resists
+    float puck = basket < 8 ? 0 : p / 3.5f;
+    basket += q * dt;
+    p = basket < 8 ? 0 : fmaxf(0, p + 4.0f * (q - puck) * dt);
+    // the puck soaks up 8 ml before coffee reaches the cup, then ~0.8 s of lag
+    if (absorbed < 8) absorbed += puck * dt;
+    else cupFlow += (puck * 0.92f - cupFlow) * dt / 0.8f;
+    cup += cupFlow * dt;
+  }
+};
+
+static void simulate(const Profile &pr, float screenTarget, float weightOffset, bool verbose) {
+  Machine m;
+  Runner run;
+  PumpCtl pump;
+  FlowMeter fm;
+  pump.reset();
+  fm.reset();
+  float target = isnan(pr.targetWeight) ? screenTarget : pr.targetWeight;
+  int dimmer = 0;
+  Sensors s{0, 0, 0, 0, 93, 0};
+  run.start(&pr, target, s);
+  printf("\n== %s (target %.0f g, stop at %.0f g)\n", pr.name, target, target - weightOffset);
+  int lastPhase = -1;
+  uint32_t stopMs = 0;
+  bool stopped = false;
+  for (uint32_t ms = 0; ms <= 120000; ms += PumpCtl::PERIOD_MS) {
+    for (int k = 0; k < 5; k++) m.step(dimmer, 0.01f);
+    s.shotMs = ms;
+    s.pressure = ms < 500 ? 0 : m.p;
+    float w = ms < 1500 ? NAN : roundf(m.cup * 10) / 10;   // scale checked after 1.5 s
+    s.weight = w;
+    s.flow = fm.update(ms, w);
+    s.powerPct = PumpCtl::dimmerToPower(dimmer);
+    if (!stopped && !isnan(w) && w >= target - weightOffset) { stopped = true; stopMs = ms; }
+    Command c = run.update(s);
+    if (!stopped && run.ended()) { stopped = true; stopMs = ms; }
+    if (stopped) {
+      dimmer = 0;
+      if (ms - stopMs > 3000) break;
+      continue;
+    }
+    if (c.phase != lastPhase) {
+      printf("  %5.1fs  phase %d %-12s  P %.1f bar  w %.1f g\n", ms / 1000.0, c.phase + 1,
+             pr.phases[c.phase].name, s.pressure, isnan(w) ? 0 : w);
+      lastPhase = c.phase;
+    }
+    dimmer = pump.update(c, s);
+    if (verbose && ms % 1000 == 0)
+      printf("         t %5.1f  P %5.2f (tgt %5.2f)  flow %4.2f  w %5.1f  dim %3d\n", ms / 1000.0,
+             s.pressure, c.control == CTRL_FLOW ? c.target : pump.pressureTarget(),
+             isnan(s.flow) ? 0 : s.flow, isnan(w) ? 0 : w, dimmer);
+  }
+  printf("  pump stop %.1fs, cup %.1f g after drips\n", stopMs / 1000.0, m.cup);
+  CHECK(stopped && stopMs > 5000);
+  CHECK(m.cup > target - weightOffset - 1);
+}
+
+int main(int argc, char **argv) {
+  bool v = argc > 1 && !strcmp(argv[1], "-v");
+  units();
+  simulate(shot1(), 36, 4, v);
+  simulate(shot2(), 36, 4, v);
+  simulate(shot3(), 36, 4, v);
+  printf(fails ? "\n%d FAILED\n" : "\nall ok\n", fails);
+  return fails ? 1 : 0;
+}

@@ -12,6 +12,7 @@ Join the discord - discreetcoffee.co.uk
 - **Pressure profiling** — closed-loop pump control via a dimmer module, targeting user-defined bar setpoints
 - **Pre-infusion** — configurable pre-infusion time at a lower pressure before ramping to full pressure
 - **Bloom time** — configurable bloom/pause phase
+- **Shot profiles** — up to 15 phases of pressure, flow, pump power or pause, each until a time, weight, pressure, flow or temperature condition, edited as blocks in a page of their own (see [Shot profiles](#shot-profiles))
 - **Web UI** — served from SD card, accessible via browser on your local network at `http://discreet.local`
 - **Live data** — real-time temperature, pressure, shot timer, and pump power
 - **Theme support** — swap CSS themes from the UI without reflashing
@@ -114,6 +115,46 @@ Or use the IP address printed to the serial monitor.
 
 ---
 
+## Shot profiles
+
+A profile replaces the classic recipe (pre-infusion, bloom, extraction) with up to
+15 phases. Each phase holds a pressure, a flow, a pump power or a pause, flat or
+along a curve (linear, ease, bell) over time or weight, until one of up to 4 exit
+conditions: phase or shot time, weight, % of the target weight, pressure, flow or
+temperature. The weight cut-off (target − offset) still ends any shot.
+Flow and volume come from the scale (g ≈ ml): flow reads 0 until coffee drips.
+
+### Opening the editor
+
+The editor is **not** on the SD card and not on the web: it is a single file,
+[profile-editor/index.html](profile-editor/index.html), opened in a browser
+(until there is an app).
+
+- **On the PC:** open the file in a browser (double-click it, or drag it into a
+  window). The box at the top holds the machine's address, `discreet.local` (use
+  the IP from `/log` if that does not resolve). *Carregar da máquina* reads the
+  profiles on the SD card; *Enviar para a máquina* saves them there.
+  The file only exists while the checkout is on a branch that has it: from `main`,
+  before the merge, take it from the branch instead:
+  `git show shot-profiles:profile-editor/index.html > ~/discreet-profiles.html`
+- **On a phone:** copy the file as `profiles.html` (not `index.html`, that name is
+  the classic page) and upload it on the *Arquivos* page (`/upload.html`); it is
+  then at `http://discreet.local/profiles.html`.
+- **Not from an `https://` host** (GitHub Pages and the like): the browser blocks
+  an https page from calling the machine's `http://`. Only *Abrir JSON* / *Baixar
+  JSON* would work, with the file uploaded by hand as `/profiles.json`.
+
+Edits are kept in the browser between visits, but reach the machine only with
+*Enviar para a máquina*. Then pick the profile on the brew screen (the *Profile*
+card); *Receita clássica* goes back to the classic recipe. The choice is kept in
+`config.json` for the next boot.
+
+The file format is documented at the top of [src/ProfileStore.h](src/ProfileStore.h); the
+phase logic is [src/ProfileEngine.h](src/ProfileEngine.h), tested on the PC with
+`g++ -std=c++17 -Isrc tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt`.
+
+---
+
 ## Configuration
 
 Key variables at the top of the sketch you may want to adjust:
@@ -156,6 +197,10 @@ The ESP32 runs a local web server with the following endpoints:
 | `/delete` | GET | Delete a file: `?name=filename` |
 | `/applyTheme` | GET | Apply a theme: `?name=theme.css` |
 | `/getCurrentTheme` | GET | Returns the currently active theme name |
+| `/profiles` | GET | Profile names on the SD card and the selected one |
+| `/profiles.json` | GET | The profiles file (cross-origin allowed, for the editor) |
+| `/saveProfiles` | POST | Replace `/profiles.json` (body = the file); checked first, refused during a shot |
+| `/selectProfile` | GET | Use a profile for the next shots: `?name=Shot 1` (empty = classic recipe) |
 
 ### Adjustable Variables via `/adjust`
 

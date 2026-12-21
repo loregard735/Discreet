@@ -24,3 +24,4 @@ extern ShotRecorder shotRec;
 
 void valveRelayBegin();   // first thing at boot: valve closed
 void shotLoop();
+bool shotPumpRunning();

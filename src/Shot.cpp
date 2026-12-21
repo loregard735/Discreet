@@ -7,6 +7,7 @@
 #include "LoadCell.h"
 #include "Heater.h"
 #include "Pins.h"
+#include "Profiles.h"
 #include "Pump.h"
 #include "Steam.h"
 #include "WebLog.h"
@@ -46,6 +47,23 @@ static bool pumpPowerSetPreinf = false;
 static bool pumpPowerSetExtraction = false;
 static int offcount = 0;
 
+static void stopPump() {
+  weightReached = true;
+  weightReachedTime = millis();
+  shotRec.pumpStopped(weightReachedTime - acDetectedTime);
+  pumppower = 0;
+  pump.setBrightness(pumppower);
+}
+
+static float armedCupWeight() {
+  if (!weightArm.armed()) return NAN;
+  if (weightSource == WEIGHT_BLE_SCALE && scaleConnected) return weightArm.cupWeight(scaleWeight);
+  if (weightSource == WEIGHT_LOAD_CELL && loadCellValid) return weightArm.cupWeight(loadCellWeight);
+  return NAN;
+}
+
+bool shotPumpRunning() { return acDetected && !weightReached; }
+
 void valveRelayBegin() {
   digitalWrite(RELAY_PIN, !RELAY_ON);
   pinMode(RELAY_PIN, OUTPUT);
@@ -74,8 +92,12 @@ void shotLoop() {
       weightSource = (bleScaleOn && scaleConnected) ? WEIGHT_BLE_SCALE : (loadCellValid ? WEIGHT_LOAD_CELL : WEIGHT_NONE);
       tareAcksAtStart = scaleTareAcks;
       weightArm.start(millis(), weightSource == WEIGHT_BLE_SCALE ? (float)scaleWeight : (float)loadCellWeight);
-      shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
-                     bloomtime, (float)targetWeight, (float)weightOffset});
+      ShotRecipe r{(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
+                   bloomtime, (float)shotTarget(), (float)weightOffset};
+      if (manualOn) strlcpy(r.profile, "Manual", sizeof(r.profile));
+      else if (profileOn) strlcpy(r.profile, activeProfile.name, sizeof(r.profile));
+      shotRec.start(r);
+      if (manualOn || profileOn) profileShotStart(armedCupWeight());
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
@@ -122,8 +144,12 @@ void shotLoop() {
         }
       }
 
+      if (manualOn || profileOn) {
+        if (profileShotStepUntilLastPhase(armedCupWeight())) stopPump();
+      }
+
       // --- PRE-INFUSION ---
-      if (preinftime > 0 && shotSeconds < preinftime) {
+      else if (preinftime > 0 && shotSeconds < preinftime) {
       if (currentPressure <= PrePressureSetpoint - 1) {
         pumppower = 255;
         pump.setBrightness(pumppower);
@@ -163,12 +189,10 @@ void shotLoop() {
       }
 
       float activeWeight = weightArm.cupWeight((weightSource == WEIGHT_BLE_SCALE) ? scaleWeight : loadCellWeight);
-            if (weightStopOn && weightArm.armed() && (weightSource == WEIGHT_BLE_SCALE || (weightSource == WEIGHT_LOAD_CELL && loadCellValid)) && shotElapsedMs > 1500 && activeWeight >= targetWeight - weightOffset) {
-        weightReached = true;
-        weightReachedTime = millis();   // <-- add
-        shotRec.pumpStopped(weightReachedTime - acDetectedTime);
-        pumppower = 0;
-        pump.setBrightness(pumppower);
+      if (!weightReached && weightStopOn && weightArm.armed() &&
+          (weightSource == WEIGHT_BLE_SCALE || (weightSource == WEIGHT_LOAD_CELL && loadCellValid)) &&
+          shotElapsedMs > 1500 && activeWeight >= shotTarget() - weightOffset) {
+        stopPump();
       }
 
     }

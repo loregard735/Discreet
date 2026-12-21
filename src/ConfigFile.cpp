@@ -7,6 +7,7 @@
 #include "Buzzer.h"
 #include "Heater.h"
 #include "Pins.h"
+#include "Profiles.h"
 #include "Shot.h"
 #include "WebLog.h"
 #include "WifiLink.h"
@@ -58,6 +59,7 @@ void loadSDConfig() {
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
     PrePressureSetpoint = constrain((int)(doc["prePressure"] | PrePressureSetpoint), 1, 9);
     bloomtime           = constrain((int)(doc["bloom"]       | bloomtime), 0, 20);
+    profileNameFromConfig       = (const char *)(doc["profile"] | "");
 
     setpoint = setpoint + offset;
     setpointBoot = setpoint;
@@ -93,6 +95,7 @@ static void putRecipe(JsonDocument &doc) {
   doc["preinfusion"]  = preinftime;
   doc["prePressure"]  = PrePressureSetpoint;
   doc["bloom"]        = bloomtime;
+  doc["profile"]      = profileOn ? activeProfile.name : "";
 }
 
 // Rewrites config.json with the current recipe, keeping everything else in it
@@ -118,9 +121,9 @@ void saveRecipeIfChanged() {
     Log.println("[cfg] recipe not saved: write failed");
     return;
   }
-  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g)\n",
+  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g), profile '%s'\n",
              setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
-             targetWeight, weightOffset);
+             targetWeight, weightOffset, profileOn ? activeProfile.name : "");
 }
 
 float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
@@ -148,4 +151,5 @@ void printConfig() {
   Log.printf("[cfg] shot boost +%.1f C fading over %d s\n", shotBoostC, shotBoostSecs);
   Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
+  if (profileOn) Log.printf("[cfg] profile '%s' (%d phases) replaces the recipe above\n", activeProfile.name, activeProfile.nPhases);
 }

@@ -207,3 +207,61 @@ canvas { display: block; width: 100%; height: 220px; }
 .shot svg { width: 20px; height: 20px; color: var(--on-surface-variant); flex: none; }
 .detail { display: flex; flex-direction: column; gap: 14px; }
 .row.row-ro { grid-template-columns: 1fr auto; padding: 10px 0; }
+
+/* ── Profile picker ── */
+.row-select { grid-template-columns: 1fr; }
+.row-select select {
+  width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--outline-variant);
+  background: var(--surface-high); color: inherit; font: inherit; font-size: 15px;
+}
+.row-select select:disabled { opacity: 0.6; }
+
+/* ── Manual pressure (manual.html) ── */
+.topbar .switch { margin-left: auto; }
+.topbar .back + h1 { margin-left: 4px; }
+.switch { position: relative; display: inline-flex; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }
+.switch-track {
+  width: 52px; height: 32px; border-radius: 16px; padding: 2px;
+  background: var(--surface-highest); border: 2px solid var(--outline);
+  display: flex; align-items: center; transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.switch-thumb {
+  width: 16px; height: 16px; border-radius: 50%; margin-left: 4px; background: var(--outline);
+  transition: transform 0.2s ease, width 0.2s ease, height 0.2s ease, margin 0.2s ease;
+}
+.switch input:checked + .switch-track { background: var(--primary); border-color: var(--primary); }
+.switch input:checked + .switch-track .switch-thumb {
+  width: 24px; height: 24px; margin-left: 0; transform: translateX(20px); background: var(--on-primary);
+}
+.switch input:focus-visible + .switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
+.switch input:disabled + .switch-track { opacity: 0.5; }
+
+.tiles-3 { grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tiles-3 .tile { padding: 12px 12px; }
+.tiles-3 .tile-value { font-size: 26px; }
+
+.dial-card { padding: 12px 16px 16px; }
+.dial { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; border-radius: 20px; }
+.dial.turning { cursor: grabbing; }
+.dial:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+.dial svg { display: block; width: 100%; height: auto; overflow: visible; }
+.dial-track, .dial-fill { fill: none; stroke-width: 18; stroke-linecap: round; }
+.dial-track { stroke: var(--surface-highest); }
+.dial-fill { stroke: var(--primary); opacity: 0.85; }
+body:not(.manual-on) .dial-fill { stroke: var(--outline); }
+.tick { stroke: var(--outline-variant); stroke-width: 1.5; stroke-linecap: round; }
+.tick.major { stroke: var(--outline); stroke-width: 2; }
+.tick-label { fill: var(--on-surface-variant); font-size: 12px; font-weight: 600; text-anchor: middle; }
+.dial-measured { fill: var(--tertiary); stroke: var(--surface-low); stroke-width: 2; transition: cx 0.2s linear, cy 0.2s linear; }
+.dial-knob {
+  fill: var(--primary-container); stroke: var(--primary); stroke-width: 4;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.3));
+}
+.dial.turning .dial-knob { fill: var(--primary); }
+.dial-center { position: absolute; left: 0; right: 0; bottom: 4%; text-align: center; pointer-events: none; }
+.dial-value { font-size: 56px; font-weight: 600; letter-spacing: -1px; line-height: 1; font-variant-numeric: tabular-nums; }
+.dial-value .unit { font-size: 20px; letter-spacing: 0; }
+.dial-sub { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--on-surface-variant); }
+.dial-steps { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; gap: 8px; margin-top: 10px; }
+.dial-hint { text-align: center; font-size: 12px; color: var(--on-surface-variant); }

@@ -6,6 +6,7 @@
 #include "BuildOptions.h"
 #include "Heater.h"
 #include "LoadCell.h"
+#include "Profiles.h"
 #include "Pump.h"
 #include "Shot.h"
 
@@ -21,12 +22,13 @@ void debugStatus() {
   unsigned long now = millis();
   if (now - lastDbgTime < DBG_INTERVAL) return;
   lastDbgTime = now;
-  Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
+  Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%.1f bar pump %d | shot %d %.1fs | w %.1f g src %d",
                 input, pidTarget, output, probeFault ? " PROBE FAULT" : "",
-                currentPressure, PressureTarget, pumppower,
+                currentPressure, shotPressureTarget(), pumppower,
                 acDetected, shotElapsedMs / 1000.0,
-                weightSource == WEIGHT_LOAD_CELL ? loadCellWeight : scaleWeight, (int)weightSource,
-                ESP.getFreeHeap());
+                weightSource == WEIGHT_LOAD_CELL ? loadCellWeight : scaleWeight, (int)weightSource);
+  if (profileOn && !manualOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
+  Log.printf(" | heap %u\n", ESP.getFreeHeap());
 }
 
 const char *resetReasonText(esp_reset_reason_t r) {

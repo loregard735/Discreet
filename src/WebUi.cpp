@@ -10,6 +10,8 @@
 #include "Heater.h"
 #include "LoadCell.h"
 #include "LogPage.h"
+#include "ProfileStore.h"
+#include "Profiles.h"
 #include "Pump.h"
 #include "Shot.h"
 #include "Steam.h"
@@ -249,7 +251,7 @@ static void handleTemp() {
 static void handleGetValues() {
   lastPagePollAt = millis();
 
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<1024> doc;
   doc["setpoint"] = int(setpoint - offset);
   doc["steamMode"] = (bool)steamMode;
   doc["preinftime"] = preinftime;
@@ -283,11 +285,114 @@ static void handleGetValues() {
   if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
     doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
   doc["weightStop"] = weightStopOn;
+  doc["profile"] = profileOn ? activeProfile.name : "";
+  doc["manual"] = manualOn;
+  doc["manualBar"] = manualBar;
+  doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
+  doc["running"] = shotPumpRunning();
+  doc["pressureTarget"] = shotPressureTarget();
+  if (profileOn) {
+    doc["profileTarget"] = shotTarget();
+    doc["phases"] = activeProfile.nPhases;
+    int ph = acDetected ? profileRunner.phase() : -1;
+    doc["phase"] = ph;
+    if (ph >= 0 && ph < activeProfile.nPhases) doc["phaseName"] = activeProfile.phases[ph].name;
+  }
 
   // Use a buffer to generate the JSON, then send it
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+}
+
+static void sendCors() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.sendHeader("Access-Control-Allow-Private-Network", "true");
+}
+
+static void handleCorsPreflight() {
+  sendCors();
+  server.send(204);
+}
+
+static void handleProfiles() {
+  sendCors();
+  String names, err;
+  int count = 0;
+  if (SD.exists(profstore::PATH)) err = profstore::check(profstore::PATH, names, count);
+  else names = "[]";
+  StaticJsonDocument<512> d;
+  d["active"] = profileOn ? activeProfile.name : "";
+  d["error"] = err;
+  String head;
+  serializeJson(d, head);
+  head.remove(head.length() - 1);
+  server.send(200, "application/json", head + ",\"names\":" + (err.length() ? "[]" : names) + "}");
+}
+
+static void handleProfilesFile() {
+  sendCors();
+  File f = SD.open(profstore::PATH, FILE_READ);
+  if (!f) { server.send(200, "application/json", "{\"version\":1,\"profiles\":[]}"); return; }
+  server.streamFile(f, "application/json");
+  f.close();
+}
+
+static void handleSaveProfiles() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  const String &body = server.arg("plain");
+  if (body.length() < 10 || body.length() > 60000) { server.send(400, "text/plain", "Empty or too large"); return; }
+  File out = SD.open("/profiles.tmp", FILE_WRITE);
+  if (!out) { server.send(500, "text/plain", "Cannot write the SD card"); return; }
+  bool ok = out.print(body) == body.length();
+  out.close();
+  String names, err;
+  int count = 0;
+  if (ok) err = profstore::check("/profiles.tmp", names, count);
+  if (!ok || err.length()) {
+    SD.remove("/profiles.tmp");
+    server.send(400, "text/plain", ok ? err : "Write failed");
+    return;
+  }
+  SD.remove(profstore::PATH);
+  if (!SD.rename("/profiles.tmp", profstore::PATH)) { server.send(500, "text/plain", "Rename failed"); return; }
+  Log.printf("[profile] %d profiles saved\n", count);
+  if (profileOn) {
+    String name = activeProfile.name;
+    if (selectProfile(name).length()) { profileOn = false; recipeChanged(); }
+  }
+  server.send(200, "text/plain", String("Saved ") + count + " profiles");
+}
+
+static void handleSelectProfile() {
+  sendCors();
+  if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+  String err = selectProfile(server.arg("name"));
+  if (err.length()) { server.send(400, "text/plain", err); return; }
+  recipeChanged();
+  server.send(200, "text/plain", "OK");
+}
+
+static void handleManual() {
+  sendCors();
+  if (server.hasArg("on")) {
+    bool on = server.arg("on") == "1";
+    if (on != manualOn) {
+      if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
+      manualOn = on;
+      Log.printf("[manual] %s\n", on ? "on" : "off");
+    }
+  }
+  if (server.hasArg("bar")) {
+    float b = server.arg("bar").toFloat();
+    if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
+  }
+  char out[48];
+  snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
+  server.send(200, "application/json", out);
 }
 
 static void handlePressure() {
@@ -407,6 +512,7 @@ void setupServerRoutes() {
     if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
     if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
     if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
+    if (!doc.containsKey("profile"))     doc["profile"]     = profileOn ? activeProfile.name : "";
 
     // Remove old config
     SD.remove("/config.json");
@@ -444,6 +550,13 @@ void setupServerRoutes() {
     server.send(200, "text/plain", fixed ? "Saved (some values reset to defaults)" : "Saved");
 
   });
+
+  server.on("/profiles", HTTP_GET, handleProfiles);
+  server.on("/profiles.json", HTTP_GET, handleProfilesFile);
+  server.on("/saveProfiles", HTTP_POST, handleSaveProfiles);
+  server.on("/saveProfiles", HTTP_OPTIONS, handleCorsPreflight);
+  server.on("/selectProfile", HTTP_GET, handleSelectProfile);
+  server.on("/manual", HTTP_GET, handleManual);
 
   server.on("/applyTheme", HTTP_GET, handleApplyTheme);
   server.on("/getCurrentTheme", HTTP_GET, getCurrentTheme);

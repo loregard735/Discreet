@@ -6,6 +6,7 @@
 #include "src/Heater.h"
 #include "src/LoadCell.h"
 #include "src/Pins.h"
+#include "src/Profiles.h"
 #include "src/Pump.h"
 #include "src/Shot.h"
 #include "src/Steam.h"
@@ -27,6 +28,7 @@ void setup() {
 
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();
+  profilesBegin();
 
   otaBegin();
 
