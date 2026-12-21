@@ -1,5 +1,5 @@
 // Brew screen in the style of the brewscale app. Polls /getValues like scripts.js
-// and draws the extraction (weight + flow) of the current shot on a canvas.
+// and draws the extraction (weight, flow, pressure, temperature) of the current shot on a canvas.
 
 const $ = (id) => document.getElementById(id);
 const fmt = (v, d) => (v == null || isNaN(v) ? '--' : Number(v).toFixed(d));
@@ -45,13 +45,14 @@ function render(d) {
   const ble = d.scaleBattery !== undefined;        // battery/name only come from the Bluetooth scale
   const w = d.scaleOn ? d.weight : null;
   const target = d.profile && d.profileTarget != null ? d.profileTarget : d.targetweight;
+  const weightStop = d.weightStop !== false;   // older firmware has no switch
 
   $('weight').textContent = fmt(w, 1);
   $('target').textContent = fmt(target, 0);
   $('progress').style.width = (w != null && target > 0 ? Math.min(Math.max(w / target, 0), 1) * 100 : 0) + '%';
 
   const hero = $('hero');
-  const done = !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
+  const done = weightStop && !shot.running && w != null && target > 0 && w >= target && shot.samples.length > 0;
   hero.classList.toggle('running', shot.running);
   hero.classList.toggle('done', done);
   $('heroLabel').textContent = done ? 'NO ALVO'
@@ -74,12 +75,19 @@ function render(d) {
     bat.classList.toggle('low', d.scaleBattery < 20);
   }
 
-  // Notice while there is no weight
-  $('notice').hidden = !!d.scaleOn;
-  $('noticeText').textContent = 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
+  $('targetRow').hidden = !weightStop;
+  $('heroTarget').hidden = !weightStop;
 
-  // Mode: the firmware swaps setpoint to the steam setpoint (well above any brew temp)
-  const steam = d.setpoint > 100;
+  // Notice while there is no weight
+  $('notice').hidden = !!d.scaleOn || d.bleScale === false;
+  const scaleSearchDeferred = d.scaleWaitS !== undefined && !scaleSearchAsked;
+  $('noticeSpinner').hidden = scaleSearchDeferred;
+  $('scaleSearchBtn').hidden = !scaleSearchDeferred;
+  $('noticeText').textContent = scaleSearchDeferred
+    ? `A balança é procurada em ${Math.ceil(d.scaleWaitS / 60)} min.`
+    : 'Procurando a balança… ligue-a (e desligue o Bluetooth do celular).';
+
+  const steam = d.steamMode;
   $('brewBtn').classList.toggle('selected', !steam);
   $('steamBtn').classList.toggle('selected', steam);
 
@@ -180,7 +188,9 @@ async function poll() {
     const now = performance.now();
     trackShot(d, now);
     if (d.scaleOn) trackFlow(d.weight, now);
-    if (shot.running && d.scaleOn) shot.samples.push({ t: now - shot.start, g: d.weight, f: flow });
+    if (shot.running) {
+      shot.samples.push({ t: now - shot.start, g: d.scaleOn ? d.weight : null, f: flow, p: d.pressure, T: d.temp });
+    }
     lastTarget = d.profile && d.profileTarget != null ? d.profileTarget : d.targetweight;
     render(d);
     drawChart(lastTarget);
@@ -189,6 +199,15 @@ async function poll() {
   } finally {
     setTimeout(poll, 250);
   }
+}
+
+let scaleSearchAsked = false;
+function searchScale() {
+  scaleSearchAsked = true;
+  fetch('/scaleSearch', { method: 'POST' }).catch((err) => {
+    scaleSearchAsked = false;
+    console.error('Scale search failed', err);
+  });
 }
 
 function adjust(variable, value) {

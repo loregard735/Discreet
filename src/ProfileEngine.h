@@ -3,7 +3,7 @@
 // a pause or the end of the shot, until one of its exit conditions is met.
 //
 // Plain C++ (no Arduino, no SD, no JSON) so tools/profile-test can run it on the PC.
-// ProfileStore.h fills a Profile from /profiles.json; Discreet.ino feeds Runner and
+// ProfileStore.h fills a Profile from /profiles.json; src/Profiles.cpp feeds Runner and
 // PumpCtl with the sensors every loop and sends PumpCtl's output to the dimmer.
 //
 // Flow and volume come from the scale (g ≈ ml): flow is the smoothed rate of the

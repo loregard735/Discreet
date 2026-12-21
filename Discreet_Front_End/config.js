@@ -23,6 +23,12 @@ function loadConfig() {
       document.getElementById("Kd").value =
         data.Kd || 0;
 
+      document.getElementById("shotBoost").value =
+        data.shotBoost ?? 5;
+
+      document.getElementById("shotBoostSecs").value =
+        data.shotBoostSecs ?? 25;
+
       document.getElementById("setpoint").value =
         data.setpoint || 0;
 
@@ -40,6 +46,12 @@ function loadConfig() {
 
       document.getElementById("PIDonly").checked =
         data.PIDonly || false;
+
+      document.getElementById("weightStop").checked =
+        data.weightStop ?? true;
+
+      document.getElementById("bleScale").checked =
+        data.bleScale ?? true;
 
     })
     .catch(error => {
@@ -69,6 +81,14 @@ function saveConfig() {
       document.getElementById("Kd").value
     ),
 
+    shotBoost: Number(
+      document.getElementById("shotBoost").value
+    ),
+
+    shotBoostSecs: Number(
+      document.getElementById("shotBoostSecs").value
+    ),
+
     setpoint: Number(
       document.getElementById("setpoint").value
     ),
@@ -89,7 +109,11 @@ function saveConfig() {
       document.getElementById("steamSetpoint").value
     ),
 
-    PIDonly: document.getElementById("PIDonly").checked
+    PIDonly: document.getElementById("PIDonly").checked,
+
+    weightStop: document.getElementById("weightStop").checked,
+
+    bleScale: document.getElementById("bleScale").checked
 
   };
 

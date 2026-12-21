@@ -42,6 +42,7 @@ public:
     lastSample = 0;
     pumpStopMs = 0;
     nMarks = 0;
+    armedMs = -1;
     epoch = clockValid() ? time(nullptr) : 0;
     recording = true;
     pending = false;
@@ -61,6 +62,7 @@ public:
   }
 
   void pumpStopped(uint32_t t_ms) { if (recording && !pumpStopMs) pumpStopMs = t_ms; }
+  void weightStopArmed(uint32_t t_ms) { if (recording) armedMs = t_ms; }
 
   void finish(uint32_t t_ms) {
     if (!recording) return;
@@ -105,6 +107,8 @@ public:
              (unsigned long)id, (unsigned long)epoch, durationMs / 1000.0, pumpStopMs / 1000.0);
     f.print(buf);
     printNum(f, finalW, 1);
+    f.print(",\"weightStopArmed\":");
+    printNum(f, armedMs < 0 ? NAN : armedMs / 1000.0f, 2);
     snprintf(buf, sizeof(buf),
              ",\"peakPressure\":%.1f,\"recipe\":{\"brewTemp\":%.0f,\"pressure\":%d,\"preinfusion\":%d,"
              "\"prePressure\":%d,\"bloom\":%d,\"targetWeight\":%.0f,\"weightOffset\":%.0f},",
@@ -188,6 +192,7 @@ private:
   uint8_t nMarks = 0;
   uint16_t count = 0;
   uint32_t lastSample = 0, durationMs = 0, pumpStopMs = 0;
+  int32_t armedMs = -1;
   time_t epoch = 0;
   ShotRecipe recipe{};
   bool recording = false;
