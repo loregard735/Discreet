@@ -66,6 +66,7 @@ header { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bo
 .plist button.sel { background: var(--primary-container); font-weight: 650; }
 .plist .n { color: var(--on-surface-variant); font-size: 12px; font-variant-numeric: tabular-nums; }
 .plist .bad { color: var(--error); }
+.plist input.lname { width: 100%; box-sizing: border-box; padding: 8px 12px; border-radius: 12px; border: 2px solid var(--primary); background: var(--surface-low); color: inherit; font: inherit; font-weight: 650; }
 .prow { display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 1000px) { .plist { flex-direction: row; flex-wrap: wrap; } }
 
@@ -189,7 +190,7 @@ canvas { display: block; width: 100%; height: 260px; }
   <main>
     <section class="panel">
       <div class="phead">
-        <label class="field">Nome<input class="name" id="pname" maxlength="28" spellcheck="false"></label>
+        <label class="field" hidden>Nome<input class="name" id="pname" maxlength="28" spellcheck="false"></label>
         <label class="field">Peso alvo (g)<input class="num" id="ptarget" type="number" min="1" max="100" step="0.5" placeholder="da tela"></label>
       </div>
       <div class="script" id="script"></div>
@@ -258,7 +259,7 @@ const phase = (control, o = {}) => ({
 
 // The three profiles of the first request
 const EXAMPLES = [
-  { name: 'Shot 1', targetWeight: 44, phases: [
+  { name: 'Exemplo · Pré-infusão e fluxo', targetWeight: 44, phases: [
     phase('pressure', { name: 'Pré-infusão', to: 2, exits: [ex('weight', 0.5), ex('phaseTime', 25)] }),
     phase('pause', { name: 'Bloom', exits: [ex('phaseTime', 30)] }),
     phase('power', { name: 'Subida', to: 100, limit: 9, exits: [ex('pressure', 6)] }),
@@ -266,10 +267,10 @@ const EXAMPLES = [
     phase('pressure', { name: '5 bar', to: 5, exits: [ex('phaseTime', 1)] }),
     phase('flow', { name: 'Fluxo', to: 2, limit: 9, exits: [ex('weight', 44)] }),
   ] },
-  { name: 'Shot 2', targetWeight: null, phases: [
+  { name: 'Exemplo · Sino', targetWeight: null, phases: [
     phase('pressure', { name: 'Sino', curve: 'bell', axis: 'weight', from: 2, to: 9, exits: [ex('weightPct', 100)] }),
   ] },
-  { name: 'Shot 3', targetWeight: null, phases: [
+  { name: 'Exemplo · Fluxo e declínio', targetWeight: null, phases: [
     phase('flow', { name: 'Fluxo 2', to: 2, limit: 6, exits: [ex('weightPct', 60)] }),
     phase('pressure', { name: 'Declínio', curve: 'linear', axis: 'weight', from: null, to: 3, exits: [ex('weightPct', 100)] }),
   ] },
@@ -398,12 +399,42 @@ function select(options, val, onset) {
   return s;
 }
 
+let renaming = false;
+
+function renameInput(p) {
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    renaming = false;
+    const name = input.value.trim();
+    if (save && name && name !== p.name) { p.name = name; touch(p); changed(false); }
+    renderAll();
+  };
+  const input = h('input', { class: 'lname', value: p.name, maxlength: 28, spellcheck: 'false', 'aria-label': 'Nome do profile',
+    onkeydown: (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    },
+    onblur: () => finish(true) });
+  return input;
+}
+
 function renderList() {
   const list = $('plist');
-  list.replaceChildren(...doc.profiles.map((p, i) => h('button', {
-    class: i === cur ? 'sel' : '', onclick: () => { cur = i; focusPhase = -1; renderAll(); },
-  }, h('span', {}, p.name || '(sem nome)'),
-     hasProblems(p) ? h('span', { class: 'n bad', title: 'Tem erros' }, '!') : h('span', { class: 'n' }, p.phases.length + (p.phases.length === 1 ? ' fase' : ' fases')))));
+  let input = null;
+  list.replaceChildren(...doc.profiles.map((p, i) => {
+    if (renaming && i === cur) return (input = renameInput(p));
+    return h('button', {
+      class: i === cur ? 'sel' : '',
+      onclick: () => {
+        if (i === cur) { renaming = true; renderList(); return; }
+        cur = i; focusPhase = -1; renderAll();
+      },
+    }, h('span', {}, p.name || '(sem nome)'),
+       hasProblems(p) ? h('span', { class: 'n bad', title: 'Tem erros' }, '!') : h('span', { class: 'n' }, p.phases.length + (p.phases.length === 1 ? ' fase' : ' fases')));
+  }));
+  if (input) { input.focus(); input.select(); }
 }
 
 function renderHeader() {
@@ -645,12 +676,12 @@ function uniqueName(base) {
 $('newBtn').onclick = () => {
   doc.profiles.push({ id: newId(), updated: Date.now(), dirty: true, name: uniqueName('Novo profile'), targetWeight: null,
     phases: [phase('pressure', { name: 'Pré-infusão', to: 3, exits: [ex('phaseTime', 8)] }), phase('pressure', { name: 'Extração', to: 9, exits: [ex('weightPct', 100)] })] });
-  cur = doc.profiles.length - 1; focusPhase = -1; delete doc.pristine; save(); renderAll();
+  cur = doc.profiles.length - 1; focusPhase = -1; delete doc.pristine; save(); renaming = true; renderAll();
 };
 $('dupBtn').onclick = () => {
   const c = structuredClone(P()); c.name = uniqueName(c.name + ' cópia');
   Object.assign(c, { id: newId(), updated: Date.now(), dirty: true }); delete c.legacy;
-  doc.profiles.splice(cur + 1, 0, c); cur++; delete doc.pristine; save(); renderAll();
+  doc.profiles.splice(cur + 1, 0, c); cur++; delete doc.pristine; save(); renaming = true; renderAll();
 };
 $('delBtn').onclick = () => {
   if (!confirm(`Apagar “${P().name}”? (só some da máquina quando você enviar)`)) return;
