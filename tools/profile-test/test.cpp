@@ -2,6 +2,7 @@
 // against a crude machine model (vibratory pump, puck, scale).
 //   g++ -std=c++17 -O1 -Wall -I. tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt [-v]
 #include "ProfileEngine.h"
+#include "ProfileJson.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -181,9 +182,31 @@ static void simulate(const Profile &pr, float screenTarget, float weightOffset, 
   CHECK(m.cup > target - weightOffset - 1);
 }
 
+static void jsonWriter() {
+  static char buf[4096];
+  Profile p = shot1();
+  size_t n = writeJson(p, "a1b2c3d4", buf, sizeof(buf));
+  CHECK(n > 0 && n == strlen(buf));
+  CHECK(strstr(buf, "\"id\":\"a1b2c3d4\""));
+  CHECK(strstr(buf, "\"name\":\"Shot 1\""));
+  CHECK(strstr(buf, "\"targetWeight\":44"));
+  CHECK(strstr(buf, "\"control\":\"power\""));
+  CHECK(strstr(buf, "\"limit\":9"));
+  CHECK(strstr(buf, "\"from\":null"));
+  CHECK(strstr(buf, "{\"type\":\"pressure\",\"op\":\">=\",\"value\":6}"));
+  CHECK(writeJson(p, nullptr, buf, 10) == 0);
+  writeJson(shot2(), nullptr, buf, sizeof(buf));
+  CHECK(!strstr(buf, "\"id\"") && strstr(buf, "\"targetWeight\":null"));
+  Profile q = shot1();
+  q.phases[0].to = 2.456f;
+  writeJson(q, "x", buf, sizeof(buf));
+  CHECK(strstr(buf, "\"to\":2.46"));
+}
+
 int main(int argc, char **argv) {
   bool v = argc > 1 && !strcmp(argv[1], "-v");
   units();
+  jsonWriter();
   simulate(shot1(), 36, 4, v);
   simulate(shot2(), 36, 4, v);
   simulate(shot3(), 36, 4, v);

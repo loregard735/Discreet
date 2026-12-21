@@ -25,6 +25,7 @@
 #include <SD.h>
 #include <ArduinoJson.h>
 #include "ProfileEngine.h"
+#include "ProfileJson.h"
 #include "WebLog.h"
 
 extern WebLog Log;
@@ -39,11 +40,6 @@ static int indexOf(const char *s, const char *const *names, int n, int def) {
   for (int i = 0; i < n; i++) if (!strcmp(s, names[i])) return i;
   return -1;
 }
-
-static const char *const CONTROLS[] = {"pressure", "flow", "power", "pause", "end"};
-static const char *const CURVES[] = {"flat", "linear", "ease", "bell"};
-static const char *const AXES[] = {"time", "weight"};
-static const char *const EXITS[] = {"phaseTime", "shotTime", "weight", "weightPct", "pressure", "flow", "temp"};
 
 // Names end up in the shot JSON and the log: keep printable ASCII, no quotes or backslashes.
 static void copyName(char *dst, const char *src) {
@@ -77,9 +73,9 @@ static String parse(JsonObjectConst o, prof::Profile &p) {
     prof::Phase &ph = p.phases[p.nPhases];
     String where = String(p.name) + " phase " + (p.nPhases + 1) + ": ";
     copyName(ph.name, f["name"] | "");
-    int c = indexOf(f["control"], CONTROLS, 5, -1);
-    int cv = indexOf(f["curve"], CURVES, 4, 0);
-    int ax = indexOf(f["axis"], AXES, 2, 0);
+    int c = indexOf(f["control"], prof::CONTROL_NAMES, 5, -1);
+    int cv = indexOf(f["curve"], prof::CURVE_NAMES, 4, 0);
+    int ax = indexOf(f["axis"], prof::AXIS_NAMES, 2, 0);
     if (c < 0) return where + "unknown control";
     if (cv < 0) return where + "unknown curve";
     if (ax < 0) return where + "unknown axis";
@@ -92,7 +88,7 @@ static String parse(JsonObjectConst o, prof::Profile &p) {
       return where + "value out of range (0-" + String(hi, 0) + ")";
     for (JsonObjectConst e : f["exits"].as<JsonArrayConst>()) {
       if (ph.nExits >= prof::MAX_EXITS) return where + "more than " + prof::MAX_EXITS + " exits";
-      int k = indexOf(e["type"], EXITS, prof::EX_COUNT, -1);
+      int k = indexOf(e["type"], prof::EXIT_NAMES, prof::EX_COUNT, -1);
       if (k < 0) return where + "unknown exit type";
       const char *op = e["op"] | ">=";
       if (strcmp(op, ">=") && strcmp(op, "<=")) return where + "exit op must be >= or <=";
