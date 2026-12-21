@@ -3,6 +3,7 @@
 //   g++ -std=c++17 -O1 -Wall -I. tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt [-v]
 #include "ProfileEngine.h"
 #include "ProfileJson.h"
+#include "ManualTrace.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -203,10 +204,39 @@ static void jsonWriter() {
   CHECK(strstr(buf, "\"to\":2.46"));
 }
 
+static void manualTrace() {
+  ManualTrace m;
+  CHECK(m.add(0, 2) && m.add(10000, 9));
+  CHECK(m.size() == 2 && m.endMs() == 10000);
+  CHECK(near(m.targetAt(5000), 5.5f));
+  CHECK(near(m.targetAt(0), 2));
+  CHECK(near(m.targetAt(10000), 9));
+  CHECK(isnan(m.targetAt(10001)));
+  m.clear();
+  CHECK(m.size() == 0 && isnan(m.targetAt(0)));
+  CHECK(m.add(6000, 3));
+  CHECK(!m.add(5000, 3));
+  CHECK(!m.add(6000, 3));
+  CHECK(!m.add(7000, 9.5f));
+  CHECK(!m.add(7000, -0.1f));
+  CHECK(!m.add(7000, NAN));
+  CHECK(m.size() == 1);
+  m.clear();
+  CHECK(m.add(3000, 4) && m.add(4000, 6));
+  CHECK(near(m.targetAt(1000), 4));
+  CHECK(near(m.targetAt(3500), 5));
+  CHECK(near(m.targetAt(3600), 5.2f) && near(m.targetAt(3100), 4.2f));
+  m.clear();
+  for (uint32_t i = 0; i < ManualTrace::MAX_POINTS; i++) CHECK(m.add(i * 10, 5));
+  CHECK(!m.add(ManualTrace::MAX_POINTS * 10, 5));
+  CHECK(near(m.targetAt(5555), 5));
+}
+
 int main(int argc, char **argv) {
   bool v = argc > 1 && !strcmp(argv[1], "-v");
   units();
   jsonWriter();
+  manualTrace();
   simulate(shot1(), 36, 4, v);
   simulate(shot2(), 36, 4, v);
   simulate(shot3(), 36, 4, v);
