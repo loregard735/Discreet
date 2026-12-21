@@ -73,15 +73,16 @@ public:
   void pumpStopped(uint32_t t_ms) { if (recording && !pumpStopMs) pumpStopMs = t_ms; }
   void weightStopArmed(uint32_t t_ms) { if (recording) armedMs = t_ms; }
 
-  void finish(uint32_t t_ms) {
-    if (!recording) return;
+  bool finish(uint32_t t_ms) {
+    if (!recording) return false;
     recording = false;
     durationMs = t_ms;
     if (t_ms < MIN_SHOT_MS || count < 2) {
       Log.printf("Shot: %.1f s, too short, not saved\n", t_ms / 1000.0);
-      return;
+      return false;
     }
     pending = true;
+    return true;
   }
 
   // Call from loop(); does nothing unless a finished shot is waiting.

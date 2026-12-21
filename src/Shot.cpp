@@ -223,7 +223,7 @@ void shotLoop() {
     else offcount = 0;
 
     if (offcount >= LeverOffSinceBoot::OFF_READS) {
-      shotRec.finish(millis() - acDetectedTime);
+      bool saved = shotRec.finish(millis() - acDetectedTime);
       acDetected = false;
       shotStarted = false;
       pumpPowerSetPreinf = false;
@@ -232,7 +232,7 @@ void shotLoop() {
       weightReached = false;
       relayState = false;                    // <-- add
       digitalWrite(RELAY_PIN, !RELAY_ON);    // <-- add
-      replayShotEnded();
+      replayShotEnded(saved);
     }
   }
 }

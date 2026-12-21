@@ -1,5 +1,6 @@
 #include "Diagnostics.h"
 
+#include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
 
 #include "BleScale.h"
@@ -28,7 +29,7 @@ void debugStatus() {
                 acDetected, shotElapsedMs / 1000.0,
                 weightSource == WEIGHT_LOAD_CELL ? loadCellWeight : scaleWeight, (int)weightSource);
   if (profileOn && !manualOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
-  Log.printf(" | heap %u\n", ESP.getFreeHeap());
+  Log.printf(" | heap %u largest %u\n", ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
 const char *resetReasonText(esp_reset_reason_t r) {

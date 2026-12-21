@@ -43,19 +43,7 @@ static int indexOf(const char *s, const char *const *names, int n, int def) {
   return -1;
 }
 
-// Names end up in the shot JSON and the log: keep printable ASCII, no quotes or backslashes.
-static void copyName(char *dst, const char *src) {
-  size_t k = 0;
-  for (const char *p = src ? src : ""; *p && k + 1 < (size_t)prof::NAME_LEN; p++) {
-    unsigned char c = *p;
-    if (c >= 0x80) { dst[k++] = c; continue; }   // UTF-8 bytes pass (accents)
-    if (c < ' ' || c == '"' || c == '\\') continue;
-    dst[k++] = c;
-  }
-  // do not leave a cut UTF-8 sequence at the end
-  while (k && ((unsigned char)dst[k - 1] & 0xC0) == 0xC0) k--;
-  dst[k] = '\0';
-}
+using prof::copyName;
 
 static float numOr(JsonVariantConst v, float def) { return v.is<float>() ? v.as<float>() : def; }
 
@@ -85,6 +73,7 @@ static String parse(JsonObjectConst o, prof::Profile &p) {
     ph.from = numOr(f["from"], NAN);
     ph.to = numOr(f["to"], 0);
     ph.limit = numOr(f["limit"], NAN);
+    if (isinf(ph.limit)) return where + "limit out of range";
     float hi = c == prof::CTRL_PRESSURE ? 12 : c == prof::CTRL_FLOW ? 10 : 100;
     if (c <= prof::CTRL_POWER && (ph.to < 0 || ph.to > hi || (!isnan(ph.from) && (ph.from < 0 || ph.from > hi))))
       return where + "value out of range (0-" + String(hi, 0) + ")";
@@ -96,6 +85,7 @@ static String parse(JsonObjectConst o, prof::Profile &p) {
       if (strcmp(op, ">=") && strcmp(op, "<=")) return where + "exit op must be >= or <=";
       float v = numOr(e["value"], NAN);
       if (isnan(v)) return where + "exit without a value";
+      if (isinf(v)) return where + "exit value out of range";
       ph.exits[ph.nExits++] = {(uint8_t)k, op[0] == '<', v};
     }
     p.nPhases++;

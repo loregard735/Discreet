@@ -6,10 +6,12 @@
 #include "ManualTrace.h"
 #include "ProfileIds.h"
 #include "ReplayBody.h"
+#include "ReplayState.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 using namespace prof;
 
@@ -204,6 +206,61 @@ static void jsonWriter() {
   q.phases[0].to = 2.456f;
   writeJson(q, "x", buf, sizeof(buf));
   CHECK(strstr(buf, "\"to\":2.46"));
+  q.phases[2].limit = INFINITY;
+  q.phases[0].exits[0].value = -INFINITY;
+  CHECK(writeJson(q, "x", buf, sizeof(buf)));
+  CHECK(strstr(buf, "\"limit\":null") && strstr(buf, "\"value\":null") && !strstr(buf, ":inf") && !strstr(buf, ":-inf"));
+}
+
+static bool validUtf8(const char *s) {
+  for (const unsigned char *p = (const unsigned char *)s; *p;) {
+    int n = *p < 0x80 ? 1 : (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 0;
+    if (!n) return false;
+    for (int i = 1; i < n; i++) if ((p[i] & 0xC0) != 0x80) return false;
+    p += n;
+  }
+  return true;
+}
+
+static void names() {
+  char out[NAME_LEN];
+  std::string a29(29, 'a'), a30(30, 'a'), a28(28, 'a'), a27(27, 'a');
+  const char *ellipsis = "\xE2\x80\xA6", *fire = "\xF0\x9F\x94\xA5";
+
+  copyName(out, (a29 + ellipsis + "x").c_str());
+  CHECK(validUtf8(out) && std::string(out) == a29);
+  copyName(out, (a28 + ellipsis + "x").c_str());
+  CHECK(validUtf8(out) && std::string(out) == a28 + ellipsis);
+  copyName(out, (a29 + fire).c_str());
+  CHECK(validUtf8(out) && std::string(out) == a29);
+  copyName(out, (a28 + fire).c_str());
+  CHECK(validUtf8(out) && std::string(out) == a28);
+  copyName(out, (a27 + fire).c_str());
+  CHECK(validUtf8(out) && std::string(out) == a27 + fire);
+  copyName(out, (a30 + "\xC3\xA9").c_str());
+  CHECK(validUtf8(out) && std::string(out) == a30);
+  copyName(out, "Caf\xC3\xA9 \"x\"\n");
+  CHECK(!strcmp(out, "Caf\xC3\xA9 x"));
+  copyName(out, nullptr);
+  CHECK(!strcmp(out, ""));
+}
+
+static void replayState() {
+  ReplayState r;
+  r.shotStarted();
+  CHECK(!r.armed && !r.running);
+  CHECK(!r.shotEnded(true));
+  r.arm();
+  r.shotStarted();
+  CHECK(!r.armed && r.running);
+  CHECK(!r.shotEnded(false));
+  CHECK(r.armed && !r.running);
+  r.shotStarted();
+  CHECK(r.shotEnded(true));
+  CHECK(!r.armed && !r.running);
+  r.arm();
+  r.clear();
+  CHECK(!r.armed && !r.running);
 }
 
 static void manualTrace() {
@@ -294,6 +351,8 @@ int main(int argc, char **argv) {
   bool v = argc > 1 && !strcmp(argv[1], "-v");
   units();
   jsonWriter();
+  names();
+  replayState();
   manualTrace();
   replayBody();
   profileIds();

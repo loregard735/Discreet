@@ -5,6 +5,7 @@
 #include "Heater.h"
 #include "ProfileStore.h"
 #include "ReplayBody.h"
+#include "ReplayState.h"
 #include "Shot.h"
 #include "Steam.h"
 #include "WebLog.h"
@@ -14,19 +15,17 @@ static_assert(replaybody::RECIPE_LIMITS[5].hi == TARGET_WEIGHT_MAX, "replay targ
 static const size_t MAX_BODY = 40000;
 
 static ReplayMode mode = REPLAY_NONE;
-static bool armed = false;
-static bool running = false;
+static ReplayState state;
 static ShotRecipe recipe;
 static prof::Profile profile;
 static ManualTrace trace;
 
 double brewSetpoint() {
-  return armed || running ? recipe.brewTemp + offset : setpointBoot;
+  return state.armed || state.running ? recipe.brewTemp + offset : setpointBoot;
 }
 
 static void disarm() {
-  armed = false;
-  running = false;
+  state.clear();
   mode = REPLAY_NONE;
   if (!steamMode) setpoint = setpointBoot;
 }
@@ -99,7 +98,7 @@ String replayArm(const String &body) {
   if (mode == REPLAY_PROFILE) strlcpy(recipe.profile, profile.name, sizeof(recipe.profile));
   else if (mode == REPLAY_MANUAL) strlcpy(recipe.profile, "Manual", sizeof(recipe.profile));
   else recipe.profile[0] = '\0';
-  armed = true;
+  state.arm();
   if (!steamMode) setpoint = brewSetpoint();
   Log.printf("[replay] armed: '%s' (shot %ld, %s, %.0f C)\n", recipe.replayLabel, (long)recipe.replayOf,
              mode == REPLAY_PROFILE ? profile.name : mode == REPLAY_MANUAL ? "manual curve" : "classic",
@@ -108,29 +107,32 @@ String replayArm(const String &body) {
 }
 
 void replayCancel() {
-  if (!armed) return;
+  if (!state.armed) return;
   disarm();
   Log.println("[replay] cancelled");
 }
 
-bool replayArmed() { return armed; }
+bool replayArmed() { return state.armed; }
 
 const char *replayLabel() { return recipe.replayLabel; }
 
 void replayShotStarted() {
-  if (!armed) return;
-  armed = false;
-  running = true;
+  if (!state.armed) return;
+  state.shotStarted();
   Log.printf("[replay] shot starts: '%s'\n", recipe.replayLabel);
 }
 
-void replayShotEnded() {
-  if (!running) return;
+void replayShotEnded(bool saved) {
+  if (!state.running) return;
+  if (!state.shotEnded(saved)) {
+    Log.printf("[replay] shot too short to be saved, still armed: '%s'\n", recipe.replayLabel);
+    return;
+  }
   disarm();
   Log.println("[replay] shot over, back to the brew screen's temperature");
 }
 
-ReplayMode replayMode() { return running ? mode : REPLAY_NONE; }
+ReplayMode replayMode() { return state.running ? mode : REPLAY_NONE; }
 const ShotRecipe &replayRecipe() { return recipe; }
 prof::Profile &replayProfile() { return profile; }
 ManualTrace &replayTrace() { return trace; }

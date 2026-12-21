@@ -175,19 +175,30 @@ where there was none). Weights are written with one decimal. A manual-pressure s
 replayed from its `pt` column. A shot started by a replay also carries `replayOf` (the
 original shot's id) and `replayLabel`.
 
-`POST /replay` arms one saved shot's parameters for the **next shot only**. The body holds
-the recipe (`brewTemp`, `pressure`, `preinfusion`, `prePressure`, `bloom`, `targetWeight`,
-`weightOffset`), and optionally `profileDoc` or `manualTrace` (`[[t s, bar], …]`, up to
-1200 points); there is no mode field: a profile means a profile replay, a trace a manual
-replay, neither a classic one. `GET /replay?cancel=1` disarms it. Both are refused with
-409 during a shot, and a body that does not check out arms nothing (400).
+`POST /replay` arms one saved shot's parameters for the **next shot only**. The body is a
+JSON object with `of` (the original shot's id, a whole number, required), `label` (optional,
+cut to 31 bytes; without it the machine shows `#<of>`), `recipe` (required: `brewTemp`,
+`pressure`, `preinfusion`, `prePressure`, `bloom`, `targetWeight`, `weightOffset`;
+`pressure`, `preinfusion`, `prePressure` and `bloom` whole numbers), and at most one of
+`profileDoc` (a profile in the `/profiles/<id>.json` format) or `manualTrace`
+(`[[t s, bar], …]`, times strictly increasing, bar 0-9, up to 1200 points). There is no mode
+field: a profile means a profile replay, a trace a manual replay, neither a classic one.
+`GET /replay?cancel=1` disarms it. Both are refused with 409 during a shot, and a body that
+does not check out arms nothing (400).
 
 While armed, the web panel shows a banner and the heater follows the replay's temperature.
-The armed replay is kept in RAM only: a reboot, or a shot cancelled before the pump starts,
-drops it and the temperature goes back to the brew screen's. A replay never changes the brew
-screen's recipe, the selected profile, manual mode or the list of profiles, and boost, PID,
-the weight cut-off's settings and the scale are not part of it. In a manual curve, a gap
-without a target keeps the last one, and the time before the first point uses the first.
+A shot long enough to be recorded uses the replay up and the temperature goes back to the
+brew screen's. A run shorter than 5 s (a group flush, which is not saved as a shot) leaves
+the replay armed, temperature included. The armed replay is kept in RAM only:
+`GET /replay?cancel=1` or a reboot disarms it. A replay never changes the brew screen's
+recipe, the selected profile, manual mode or the list of profiles, and boost, PID, the
+weight cut-off's settings and the scale are not part of it.
+
+The machine follows a `manualTrace` by linear interpolation between its points, uses the
+first point's bar before the first point, and stops following it after the last. The app
+builds the trace from the shot's `pt` column and, where the recording has no target (a gap),
+writes a point that holds the last target until the gap ends, so the gap keeps the last
+target instead of ramping across it.
 
 Shot names are not stored on the machine: the Android app keeps them on the phone.
 

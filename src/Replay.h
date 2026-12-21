@@ -18,7 +18,7 @@ bool replayArmed();
 const char *replayLabel();
 
 void replayShotStarted();
-void replayShotEnded();
+void replayShotEnded(bool saved);
 
 // The PID target outside steam: the replay's while one is armed or running.
 double brewSetpoint();

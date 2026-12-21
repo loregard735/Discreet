@@ -12,6 +12,26 @@ static const char *const CURVE_NAMES[4] = {"flat", "linear", "ease", "bell"};
 static const char *const AXIS_NAMES[2] = {"time", "weight"};
 static const char *const EXIT_NAMES[EX_COUNT] = {"phaseTime", "shotTime", "weight", "weightPct", "pressure", "flow", "temp"};
 
+static bool keptInName(unsigned char c) {
+  return c >= 0x80 || (c >= ' ' && c != '"' && c != '\\');
+}
+
+static size_t dropPartialUtf8Tail(const char *s, size_t k) {
+  size_t lead = k;
+  while (lead && ((unsigned char)s[lead - 1] & 0xC0) == 0x80) lead--;
+  if (!lead) return k;
+  unsigned char c = s[lead - 1];
+  size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+  return k - (lead - 1) < need ? lead - 1 : k;
+}
+
+static void copyName(char *dst, const char *src) {
+  size_t k = 0;
+  for (const char *p = src ? src : ""; *p && k + 1 < (size_t)NAME_LEN; p++)
+    if (keptInName(*p)) dst[k++] = *p;
+  dst[dropPartialUtf8Tail(dst, k)] = '\0';
+}
+
 namespace json_detail {
 
 struct Out {
@@ -36,7 +56,7 @@ struct Out {
     put("\"", 1);
   }
   void num(float v) {
-    if (isnan(v)) { str("null"); return; }
+    if (!isfinite(v)) { str("null"); return; }
     char t[24];
     int k = snprintf(t, sizeof(t), "%.2f", v);
     if (strchr(t, '.')) {
