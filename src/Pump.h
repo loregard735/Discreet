@@ -7,7 +7,7 @@ extern int pumppower;
 extern double currentPressure;
 extern int pressureRaw;
 extern int pressureRawAvg;
-extern DimmableLight light;
+extern DimmableLight pump;
 
 int basePumpPowerForSetpoint(double Pumpsetpoint);
 void SetPump();

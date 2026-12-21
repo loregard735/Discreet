@@ -15,9 +15,10 @@ extern bool PIDonly;
 
 extern bool acDetected;
 extern unsigned long acDetectedTime;
-extern unsigned long elapsedTime;
-extern int actime;
-extern int weightSource;
+extern unsigned long shotElapsedMs;
+extern int shotSeconds;
+enum WeightSource { WEIGHT_NONE = 0, WEIGHT_BLE_SCALE = 1, WEIGHT_LOAD_CELL = 2 };
+extern WeightSource weightSource;
 
 extern ShotRecorder shotRec;
 

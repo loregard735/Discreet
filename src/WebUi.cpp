@@ -195,10 +195,10 @@ static void handleAdjust() {
     bloomtime = constrain(nextInt(bloomtime), 0, 20);
   }
   else if (var == "Pause") {
-    light.setBrightness(0);
+    pump.setBrightness(0);
   }
   else if (var == "Resume") {
-    light.setBrightness(pumppower);
+    pump.setBrightness(pumppower);
   }
   else if (var == "setpoint") {
     setpoint = constrain(absSet ? (double)lroundf(fval) + offset : setpoint + val, 10 + offset, 96 + offset);
@@ -257,7 +257,7 @@ static void handleGetValues() {
   doc["pressure"] = currentPressure;
   doc["pumppower"] = pumppower;
   doc["pressuresetpoint"] = int(pressuresetpoint);
-  doc["actime"] = actime;
+  doc["actime"] = shotSeconds;
   doc["temp"] = input - offset;
   doc["Kp"] = Kp;
   doc["Ki"] = Ki;

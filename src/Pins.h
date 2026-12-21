@@ -11,7 +11,7 @@ constexpr uint8_t SD_SCK = 33;
 
 constexpr uint8_t SSR_PIN = 13;
 
-constexpr uint8_t syncPin = 19;
+constexpr uint8_t zeroCrossPin = 19;
 constexpr uint8_t thyristorPin = 18;
 
 constexpr uint8_t thermoCS = 22;

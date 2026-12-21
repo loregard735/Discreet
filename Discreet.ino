@@ -37,9 +37,9 @@ void setup() {
   //Dimmer Setup
   pinMode(SSR_PIN, OUTPUT);
   // Pull-up must be set through the dimmer library: DimmableLight::begin() re-applies
-  // pinMode(syncPin, …) and would wipe a plain INPUT_PULLUP. Without it, an unplugged
+  // pinMode(zeroCrossPin, …) and would wipe a plain INPUT_PULLUP. Without it, an unplugged
   // Z-C pin floats, reads LOW, and starts a phantom shot that also kills temp reads.
-  DimmableLight::setSyncPin(syncPin);
+  DimmableLight::setSyncPin(zeroCrossPin);
   DimmableLight::setSyncPullup(true);
   DimmableLight::begin();
 

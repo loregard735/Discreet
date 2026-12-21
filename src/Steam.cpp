@@ -29,7 +29,7 @@ void steamTest() {
   static int lastPower = -1;
 
   unsigned long now = millis();
-  if (digitalRead(syncPin) == LOW) lastLow = now;
+  if (digitalRead(zeroCrossPin) == LOW) lastLow = now;
   bool ac = now - lastLow < PUMP_SWITCH_ON_WINDOW_MS;
   if (steamLeverHeld && now - lastLow > PUMP_SWITCH_OFF_MS) {
     steamLeverHeld = false;
@@ -39,7 +39,7 @@ void steamTest() {
   bool steam = inSteamMode() && !acDetected;
   if (steam && ac) steamLeverHeld = true;
   if (!steam) {
-    if (wasSteam) { light.setBrightness(0); Log.println("[steam] test off"); }
+    if (wasSteam) { pump.setBrightness(0); Log.println("[steam] test off"); }
     wasSteam = false;
     return;
   }
@@ -69,7 +69,7 @@ void steamTest() {
     Log.println("[steam] pump on for 60 s: stopped, set p again to resume");
   }
   int power = want ? steamTestPower : 0;
-  if (power != lastPower) { light.setBrightness(power); lastPower = power; }
+  if (power != lastPower) { pump.setBrightness(power); lastPower = power; }
   pumpOn = want;
 
   if (now - lastLog >= STEAM_LOG_MS) {

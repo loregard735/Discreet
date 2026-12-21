@@ -21,13 +21,13 @@ double currentPressure = 0;
 int pressureRaw = 0;
 int pressureRawAvg = 0;
 
-static const int PRESS_INTERVAL = 50;
+static const int PRESS_INTERVAL_MS = 50;
 static const unsigned long SHOT_PRESSURE_SETTLE_MS = 500;
 
 static unsigned long DimlastUpdate = 0;
 static unsigned long LastPressCall = 0;
 
-DimmableLight light(thyristorPin);
+DimmableLight pump(thyristorPin);
 
 void GetPressure(){
 
@@ -37,7 +37,7 @@ void GetPressure(){
   }
 
   unsigned long n = millis();
-  if (n - LastPressCall >= PRESS_INTERVAL) {
+  if (n - LastPressCall >= PRESS_INTERVAL_MS) {
     LastPressCall = n;
     pressureRaw = analogRead(pressurepin);
     long sum = 0;
@@ -62,7 +62,7 @@ int basePumpPowerForSetpoint(double Pumpsetpoint) {
 void SetPump() {
 
   // Only update after boost every xxx ms
-  if (millis() - DimlastUpdate > PRESS_INTERVAL) {
+  if (millis() - DimlastUpdate > PRESS_INTERVAL_MS) {
     DimlastUpdate = millis();
 
     static int callCount = 0;
@@ -75,8 +75,8 @@ void SetPump() {
     }
 
     // Fast - cut pump if overpressure every 50ms
-    if (currentPressure > PressureTarget + 0.3) {light.setBrightness(0);}
-    else {light.setBrightness(pumppower);}
+    if (currentPressure > PressureTarget + 0.3) {pump.setBrightness(0);}
+    else {pump.setBrightness(pumppower);}
 
   }
 

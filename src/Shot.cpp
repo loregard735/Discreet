@@ -24,14 +24,14 @@ bool PIDonly = false;
 
 bool acDetected = false;
 unsigned long acDetectedTime = 0;
-unsigned long elapsedTime = 0;
-int actime = 0;
-int weightSource = 0;
+unsigned long shotElapsedMs = 0;
+int shotSeconds = 0;
+WeightSource weightSource = WEIGHT_NONE;
 
 ShotRecorder shotRec;
 
 static const bool RELAY_ON = HIGH;
-static const unsigned long VALVE_DELAY_MS = 100;
+static const unsigned long PUMP_OFF_TO_VALVE_MS = 100;
 static bool relayState = false;
 static unsigned long weightReachedTime = 0;
 
@@ -52,7 +52,7 @@ void valveRelayBegin() {
 }
 
 void shotLoop() {
-  bool leverAllowsShot = leverOffSinceBoot.allowsShot(digitalRead(syncPin));
+  bool leverAllowsShot = leverOffSinceBoot.allowsShot(digitalRead(zeroCrossPin));
   if (leverOffSinceBoot.leverWasOnAtBoot() && !leverOnAtBootLogged) {
     leverOnAtBootLogged = true;
     Log.println("[shot] lever on at boot: no shot until it is switched off");
@@ -71,17 +71,17 @@ void shotLoop() {
       tareRequested = true;
       loadCellTareRequested = true;
       preinftime = (bloomtime > 0 && preinftime < 5) ? 8 : preinftime;
-      weightSource = (bleScaleOn && scaleConnected) ? 1 : (loadCellValid ? 2 : 0);
+      weightSource = (bleScaleOn && scaleConnected) ? WEIGHT_BLE_SCALE : (loadCellValid ? WEIGHT_LOAD_CELL : WEIGHT_NONE);
       tareAcksAtStart = scaleTareAcks;
-      weightArm.start(millis(), weightSource == 1 ? (float)scaleWeight : (float)loadCellWeight);
+      weightArm.start(millis(), weightSource == WEIGHT_BLE_SCALE ? (float)scaleWeight : (float)loadCellWeight);
       shotRec.start({(float)(setpoint - offset), pressuresetpoint, preinftime, PrePressureSetpoint,
                      bloomtime, (float)targetWeight, (float)weightOffset});
     }
 
     // Extraction history: until the lever is switched off, drips after the pump included
     {
-      float w = weightSource == 1 ? (scaleConnected ? weightArm.cupWeight(scaleWeight) : NAN)
-              : weightSource == 2 ? (loadCellValid ? weightArm.cupWeight(loadCellWeight) : NAN) : NAN;
+      float w = weightSource == WEIGHT_BLE_SCALE ? (scaleConnected ? weightArm.cupWeight(scaleWeight) : NAN)
+              : weightSource == WEIGHT_LOAD_CELL ? (loadCellValid ? weightArm.cupWeight(loadCellWeight) : NAN) : NAN;
       shotRec.sample(millis() - acDetectedTime, w, currentPressure,
                      probeFault ? NAN : (float)(input - offset), pumppower);
     }
@@ -90,12 +90,12 @@ void shotLoop() {
     if (!weightReached) { //only run shot lodgic when weight is not reached.
 
       // Calculate shot time
-      elapsedTime = millis() - acDetectedTime;
-      actime = elapsedTime / 1000;
+      shotElapsedMs = millis() - acDetectedTime;
+      shotSeconds = shotElapsedMs / 1000;
 
-      if (weightSource != 0) {
+      if (weightSource != WEIGHT_NONE) {
         bool tared;
-        if (weightSource == 1) {
+        if (weightSource == WEIGHT_BLE_SCALE) {
           weightArm.observe(scaleWeight);
           tared = scaleConnected && scaleTareAcks != tareAcksAtStart && scaleReadings - scaleReadingsAtAck >= 2;
         } else {
@@ -123,16 +123,16 @@ void shotLoop() {
       }
 
       // --- PRE-INFUSION ---
-      if (preinftime > 0 && actime < preinftime) {
+      if (preinftime > 0 && shotSeconds < preinftime) {
       if (currentPressure <= PrePressureSetpoint - 1) {
         pumppower = 255;
-        light.setBrightness(pumppower);
+        pump.setBrightness(pumppower);
         pumpPowerSetPreinf = false;
       }
       else if (!pumpPowerSetPreinf) {
          PressureTarget = PrePressureSetpoint;
          pumppower = basePumpPowerForSetpoint(PressureTarget);
-         light.setBrightness(pumppower);
+         pump.setBrightness(pumppower);
          pumpPowerSetPreinf = true;  // prevents running again
          SetPump();
       }
@@ -140,47 +140,47 @@ void shotLoop() {
       }
 
       // --- BLOOM ---
-      else if (bloomtime > 0 && actime < preinftime + bloomtime) {
+      else if (bloomtime > 0 && shotSeconds < preinftime + bloomtime) {
       pumppower = 0;
-      light.setBrightness(pumppower);
+      pump.setBrightness(pumppower);
       }
 
       // --- EXTRACTION ---
       else {
       if (currentPressure < pressuresetpoint - 2) {
         pumppower = 255;
-        light.setBrightness(pumppower);
+        pump.setBrightness(pumppower);
         pumpPowerSetExtraction = false;
       }
       else if (!pumpPowerSetExtraction) {
          PressureTarget = pressuresetpoint;
          pumppower = basePumpPowerForSetpoint(PressureTarget); // runs once
-         light.setBrightness(pumppower);
+         pump.setBrightness(pumppower);
          pumpPowerSetExtraction = true;  // prevents it running again
          SetPump();
       }
       else SetPump();
       }
 
-      float activeWeight = weightArm.cupWeight((weightSource == 1) ? scaleWeight : loadCellWeight);
-            if (weightStopOn && weightArm.armed() && (weightSource == 1 || (weightSource == 2 && loadCellValid)) && elapsedTime > 1500 && activeWeight >= targetWeight - weightOffset) {
+      float activeWeight = weightArm.cupWeight((weightSource == WEIGHT_BLE_SCALE) ? scaleWeight : loadCellWeight);
+            if (weightStopOn && weightArm.armed() && (weightSource == WEIGHT_BLE_SCALE || (weightSource == WEIGHT_LOAD_CELL && loadCellValid)) && shotElapsedMs > 1500 && activeWeight >= targetWeight - weightOffset) {
         weightReached = true;
         weightReachedTime = millis();   // <-- add
         shotRec.pumpStopped(weightReachedTime - acDetectedTime);
         pumppower = 0;
-        light.setBrightness(pumppower);
+        pump.setBrightness(pumppower);
       }
 
     }
 
     // Fire the valve a short time after the pump stops
-    if (weightReached && !relayState && millis() - weightReachedTime >= VALVE_DELAY_MS) {
+    if (weightReached && !relayState && millis() - weightReachedTime >= PUMP_OFF_TO_VALVE_MS) {
       relayState = true;
       digitalWrite(RELAY_PIN, RELAY_ON);
     }
 
     // AC Turned off
-    if (digitalRead(syncPin) == HIGH) offcount++;
+    if (digitalRead(zeroCrossPin) == HIGH) offcount++;
     else offcount = 0;
 
     if (offcount >= LeverOffSinceBoot::OFF_READS) {

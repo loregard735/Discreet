@@ -24,8 +24,8 @@ void debugStatus() {
   Log.printf("[dbg] T %.1f/%.1f C out %.0f%s | P %.2f/%d bar pump %d | shot %d %.1fs | w %.1f g src %d | heap %u\n",
                 input, pidTarget, output, probeFault ? " PROBE FAULT" : "",
                 currentPressure, PressureTarget, pumppower,
-                acDetected, elapsedTime / 1000.0,
-                weightSource == 2 ? loadCellWeight : scaleWeight, weightSource,
+                acDetected, shotElapsedMs / 1000.0,
+                weightSource == WEIGHT_LOAD_CELL ? loadCellWeight : scaleWeight, (int)weightSource,
                 ESP.getFreeHeap());
 }
 

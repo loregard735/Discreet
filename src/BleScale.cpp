@@ -52,7 +52,7 @@ static const unsigned long SCALE_WRITE_GAP_MS = 100;        // the scale dislike
 static const unsigned long SCALE_RETRY_DELAY_MS = 2000;     // after a drop or failed attempt
 
 static volatile int  scaleUnitCode = 0;          // 0x06 reply: 1 → ÷100, anything else → ÷10
-static volatile bool scaleModelOk = false;
+static volatile bool scaleModelAccepted = false;
 static char scaleModelName[16] = "";             // "TES017" = DOT
 
 static uint16_t scaleCrc16(const uint8_t* d, size_t n) {
@@ -135,7 +135,7 @@ static void scaleHandleFrame(uint8_t type, uint8_t cmd, const uint8_t* p, uint16
     case SC_CMD_MODEL:
       scaleCopyText(scaleModelName, sizeof(scaleModelName), p, n);
       // TES08 is the legacy protocol, not supported
-      scaleModelOk = scaleModelName[0] && strncmp(scaleModelName, "TES08", 5) != 0;
+      scaleModelAccepted = scaleModelName[0] && strncmp(scaleModelName, "TES08", 5) != 0;
       break;
   }
 }
@@ -207,7 +207,7 @@ static bool connectScale(NimBLEAdvertisedDevice* dev) {
   if (!notifyChar || !notifyChar->canNotify() || !scaleWriteChar) { Log.println("Scale: FFF1/FFF2 missing"); return false; }
 
   scaleRxLen = 0;
-  scaleModelOk = false;
+  scaleModelAccepted = false;
   scaleUnitCode = 0;
   scaleBattery = -1;
   scaleModelName[0] = scaleDeviceName[0] = '\0';
@@ -215,7 +215,7 @@ static bool connectScale(NimBLEAdvertisedDevice* dev) {
   if (!notifyChar->subscribe(true, scaleNotify)) { Log.println("Scale: subscribe failed"); return false; }
 
   vTaskDelay(pdMS_TO_TICKS(500));   // as the original app: 500 ms after notify is on
-  for (int attempt = 0; attempt < 2 && !scaleModelOk; attempt++) {
+  for (int attempt = 0; attempt < 2 && !scaleModelAccepted; attempt++) {
     if (attempt == 0) {
       scaleRead(SC_CMD_BATTERY);
       scaleRead(SC_CMD_MODEL);
@@ -226,10 +226,10 @@ static bool connectScale(NimBLEAdvertisedDevice* dev) {
       scaleRead(SC_CMD_MODEL);
     }
     unsigned long t0 = millis();
-    while (!scaleModelOk && millis() - t0 < SCALE_MODEL_TIMEOUT_MS && scaleClient->isConnected())
+    while (!scaleModelAccepted && millis() - t0 < SCALE_MODEL_TIMEOUT_MS && scaleClient->isConnected())
       vTaskDelay(pdMS_TO_TICKS(50));
   }
-  if (!scaleModelOk) {
+  if (!scaleModelAccepted) {
     Log.printf("Scale: no valid model reply (got '%s')\n", scaleModelName);
     return false;
   }
@@ -242,7 +242,7 @@ static void scaleCleanup() {
   if (scaleClient) { NimBLEDevice::deleteClient(scaleClient); scaleClient = nullptr; }
   scaleWriteChar = nullptr;
   scaleConnected = false;
-  scaleModelOk = false;
+  scaleModelAccepted = false;
   scaleWeight = 0;
 }
 
