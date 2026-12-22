@@ -19,6 +19,7 @@
 
 #include "Buzzer.h"
 #include "Shot.h"
+#include "WifiLink.h"
 #include "Steam.h"
 #include "WebLog.h"
 
@@ -247,7 +248,8 @@ static void scaleCleanup() {
 }
 
 static void startScaleBle() {
-  WiFi.setSleep(true);   // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
+  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
+  if (!wifiWindowClosed()) WiFi.setSleep(true);
   Log.printf("Scale: starting Bluetooth (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(247);                      // as the brewscale app

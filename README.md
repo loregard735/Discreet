@@ -225,7 +225,7 @@ The probe sits outside the boiler, so there's a difference between boiler temp a
 
 ## Wi-Fi só nos primeiros 10 minutos
 
-Por padrão o Wi-Fi fica ligado o tempo todo. Com `"wifiWindowOnly": true` no `config.json`, a máquina desliga o Wi-Fi 10 minutos depois de ligada, mesmo com a página aberta (uma gravação OTA em andamento termina antes). Nesse momento a página perde a conexão, mas a máquina continua aquecendo e a busca da balança Bluetooth começa. A página de status mostra a contagem em `wifiOffInS` (`/getValues`).
+Por padrão o Wi-Fi fica ligado o tempo todo. Com `"wifiWindowOnly": true` no `config.json`, a máquina desliga o Wi-Fi 10 minutos depois de ligada, mesmo com a página aberta (uma gravação OTA em andamento termina antes). Nesse momento a página perde a conexão, mas a máquina continua aquecendo e a busca da balança Bluetooth começa. A contagem regressiva aparece só no JSON de `/getValues` (`wifiOffInS`), não na página de status. A página de configuração não tem controle para a opção: envie `POST /saveConfig` com a chave `wifiWindowOnly`, ou edite o `config.json` do cartão SD pelas páginas da própria máquina (nunca enviando o arquivo do computador).
 
 Para voltar a ter Wi-Fi, desligue e ligue a máquina. O app por Bluetooth, que poderá reabrir a janela sem religar a máquina, vem na próxima entrega.
 

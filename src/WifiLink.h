@@ -10,7 +10,7 @@ void startMDNS();
 void wifiKeepAlive();
 void otaBegin();
 
-extern bool wifiWindowOnly;
+extern volatile bool wifiWindowOnly;
 
 // Call from the http task only: it owns the WebServer, OTA and Wi-Fi.
 void wifiWindowLoop();

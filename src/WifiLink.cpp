@@ -18,7 +18,7 @@
 String ssid;
 String password;
 
-bool wifiWindowOnly = false;
+volatile bool wifiWindowOnly = false;
 
 static bool wifiUp = false;
 static volatile unsigned long wifiWindowEndMs = WIFI_ONLY_MS;
@@ -144,6 +144,7 @@ void wifiWindowLoop() {
       Log.println("[wifi] window extended, Wi-Fi on");
       wifiUp = false;
       WiFi.mode(WIFI_STA);
+      if (scaleBleStarted) WiFi.setSleep(true);   // mode() reset it; Bluetooth needs it
       WiFi.begin(ssid.c_str(), password.c_str());
       server.begin();
       ArduinoOTA.begin();
