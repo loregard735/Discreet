@@ -22,6 +22,8 @@
 // The selected profile's id is kept in config.json ("profileId").
 
 #include <Arduino.h>
+#include <memory>
+#include <new>
 #include <SD.h>
 #include <ArduinoJson.h>
 #include "ProfileEngine.h"
@@ -130,8 +132,9 @@ static String writeFile(const char *dir, const char *id, JsonVariantConst o) {
 
 // Checks a profile sent by the editor and writes it as it came. Returns "" or what is wrong.
 static String save(JsonObjectConst o) {
-  static prof::Profile tmp;   // 1.5 KB, not on the web server's stack
-  String err = parse(o, tmp);
+  std::unique_ptr<prof::Profile> tmp(new (std::nothrow) prof::Profile);
+  if (!tmp) return "out of memory";
+  String err = parse(o, *tmp);
   if (err.length()) return err;
   const char *id = o["id"];
   if (!validId(id)) return "id must be 8 lowercase hex characters";
@@ -245,7 +248,8 @@ static void migrate() {
   static const char *NEW_DIR = "/profiles.new";
   removeDir(NEW_DIR);
   if (!SD.mkdir(NEW_DIR)) { Log.println("[profile] migration: cannot create /profiles.new"); return; }
-  static prof::Profile tmp;
+  std::unique_ptr<prof::Profile> tmp(new (std::nothrow) prof::Profile);
+  if (!tmp) { Log.println("[profile] migration: out of memory"); return; }
   int count = 0;
   String err = forEachOld([&](JsonObject o) {
     char id[ID_LEN + 1];
@@ -253,7 +257,7 @@ static void migrate() {
     while (SD.exists(pathFor(NEW_DIR, id, ".json")));
     o["id"] = id;
     o["updated"] = 0;
-    String e = validId(o["id"] | "") ? parse(o, tmp) : String("out of memory");
+    String e = validId(o["id"] | "") ? parse(o, *tmp) : String("out of memory");
     if (!e.length()) e = writeFile(NEW_DIR, id, o);
     if (e.length()) Log.printf("[profile] migration: '%s' left out: %s\n", (const char *)(o["name"] | ""), e.c_str());
     else count++;
