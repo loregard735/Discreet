@@ -218,25 +218,7 @@ canvas { display: block; width: 100%; height: 220px; }
 .row-select select:disabled { opacity: 0.6; }
 
 /* ── Manual pressure (manual.html) ── */
-.topbar .switch { margin-left: auto; }
-.topbar .back + h1 { margin-left: 4px; }
-.switch { position: relative; display: inline-flex; cursor: pointer; }
-.switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }
-.switch-track {
-  width: 52px; height: 32px; border-radius: 16px; padding: 2px;
-  background: var(--surface-highest); border: 2px solid var(--outline);
-  display: flex; align-items: center; transition: background-color 0.2s ease, border-color 0.2s ease;
-}
-.switch-thumb {
-  width: 16px; height: 16px; border-radius: 50%; margin-left: 4px; background: var(--outline);
-  transition: transform 0.2s ease, width 0.2s ease, height 0.2s ease, margin 0.2s ease;
-}
-.switch input:checked + .switch-track { background: var(--primary); border-color: var(--primary); }
-.switch input:checked + .switch-track .switch-thumb {
-  width: 24px; height: 24px; margin-left: 0; transform: translateX(20px); background: var(--on-primary);
-}
-.switch input:focus-visible + .switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
-.switch input:disabled + .switch-track { opacity: 0.5; }
+.topbar .back + h1 { margin-left: 4px; margin-right: auto; }
 
 .tiles-3 { grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .tiles-3 .tile { padding: 12px 12px; }

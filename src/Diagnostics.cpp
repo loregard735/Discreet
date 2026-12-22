@@ -2,6 +2,7 @@
 
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
+#include <esp_core_dump.h>
 
 #include "BleScale.h"
 #include "BuildOptions.h"
@@ -17,6 +18,46 @@ bool dbgStatusOn = SERIAL_DEBUG;
 static unsigned long lastDbgTime = 0;
 
 static const uint32_t LOOP_WDT_S = 10;
+
+static const uint32_t CRUMB_MAGIC = 0xC0FFEE42;
+RTC_NOINIT_ATTR static uint32_t crumbMagic;
+RTC_NOINIT_ATTR static char crumbWhere[24];
+RTC_NOINIT_ATTR static char crumbUri[48];
+RTC_NOINIT_ATTR static uint32_t crumbMs;
+
+void crumb(const char *where) {
+  unsigned long now = millis();
+  if (crumbMagic == CRUMB_MAGIC && now - crumbMs > 1500)
+    Log.printf("[slow] '%s' took %lu ms (request '%s')\n", crumbWhere, now - crumbMs, crumbUri);
+  strlcpy(crumbWhere, where, sizeof(crumbWhere));
+  crumbMs = now;
+  crumbMagic = CRUMB_MAGIC;
+}
+
+void crumbRequest(const char *uri) { strlcpy(crumbUri, uri, sizeof(crumbUri)); }
+
+void logCrumbsAfterReset(esp_reset_reason_t r) {
+  if (crumbMagic == CRUMB_MAGIC && r != ESP_RST_POWERON && r != ESP_RST_SW) {
+    crumbWhere[sizeof(crumbWhere) - 1] = crumbUri[sizeof(crumbUri) - 1] = '\0';
+    Log.printf("[crumb] before the reset: loop at '%s' (%lu ms), last request '%s'\n", crumbWhere,
+               (unsigned long)crumbMs, crumbUri);
+  }
+  crumbMagic = 0;
+  crumbUri[0] = '\0';
+  logCoreDump();
+}
+
+void logCoreDump() {
+  size_t addr, size;
+  if (esp_core_dump_image_get(&addr, &size) != ESP_OK) { Log.println("[coredump] none"); return; }
+  static esp_core_dump_summary_t s;
+  if (esp_core_dump_get_summary(&s) != ESP_OK) { Log.printf("[coredump] %u bytes, no summary\n", (unsigned)size); return; }
+  Log.printf("[coredump] task '%s' pc 0x%08x cause %u vaddr 0x%08x elf %.16s bt%s:", s.exc_task, s.exc_pc,
+             s.ex_info.exc_cause, s.ex_info.exc_vaddr, (const char *)s.app_elf_sha256,
+             s.exc_bt_info.corrupted ? "(corrupt)" : "");
+  for (uint32_t i = 0; i < s.exc_bt_info.depth && i < 16; i++) Log.printf(" 0x%08x", s.exc_bt_info.bt[i]);
+  Log.println();
+}
 
 void debugStatus() {
   if (!dbgStatusOn) return;

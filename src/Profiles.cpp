@@ -19,6 +19,8 @@ prof::FlowMeter profileFlow;
 
 bool manualOn = false;
 float manualBar = 9;
+static bool manualWanted = false;
+static unsigned long manualAskedMs = 0;
 
 static unsigned long lastProfileTick = 0;
 
@@ -54,6 +56,20 @@ void profilesBegin() {
     recipeChanged();
   }
   manualBar = constrain((float)pressuresetpoint, 0.0f, MANUAL_MAX_BAR);
+}
+
+void manualRequest(bool on) {
+  manualWanted = on;
+  manualAskedMs = millis();
+  manualLoop();
+}
+
+void manualLoop() {
+  if (acDetected) return;
+  bool on = manualWanted && millis() - manualAskedMs < MANUAL_LEASE_MS;
+  if (on == manualOn) return;
+  manualOn = on;
+  Log.printf("[manual] %s\n", on ? "on" : "off");
 }
 
 static bool runsManual() {

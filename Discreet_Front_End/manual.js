@@ -144,20 +144,25 @@ for (const [id, step] of [['minus', -0.1], ['plus', 0.1]]) {
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
 }
 
-// ---- Manual mode on/off ---------------------------------------------------------
-$('manualOn').addEventListener('change', async (e) => {
-  const want = e.target.checked;
-  e.target.dataset.sent = '1';
-  try {
-    const r = await fetch(`/manual?on=${want ? 1 : 0}&bar=${bar.toFixed(1)}`);
-    if (!r.ok) { alert('Não deu: ' + (await r.text())); e.target.checked = !want; }
-  } catch (err) {
-    console.error('Manual failed', err);
-    e.target.checked = !want;
-  } finally {
-    setTimeout(() => delete e.target.dataset.sent, 400);
+let holdTimer = null;
+
+function ask(on) {
+  fetch('/manual?on=' + (on ? 1 : 0), { keepalive: true }).catch((err) => console.error('Manual failed', err));
+}
+
+function hold() {
+  clearInterval(holdTimer);
+  holdTimer = null;
+  if (document.visibilityState === 'visible') {
+    ask(true);
+    holdTimer = setInterval(() => ask(true), 2000);
+  } else {
+    ask(false);
   }
-});
+}
+document.addEventListener('visibilitychange', hold);
+window.addEventListener('pageshow', hold);
+window.addEventListener('pagehide', () => { clearInterval(holdTimer); holdTimer = null; ask(false); });
 
 // ---- Polling ----------------------------------------------------------------------
 const fmt = (v, n) => (v == null || isNaN(v) ? '--' : Number(v).toFixed(n));
@@ -170,9 +175,6 @@ function render(d) {
   $('time').textContent = fmt((d.shotMs || 0) / 1000, 1);
   drawMeasured(d.pressure || 0);
 
-  const sw = $('manualOn');
-  if (!sw.dataset.sent) sw.checked = !!d.manual;
-  sw.disabled = d.shotMs > 0;   // on/off only between shots
   document.body.classList.toggle('manual-on', !!d.manual);
 
   // The machine's dial wins, unless it was just moved here
@@ -185,10 +187,10 @@ function render(d) {
 
   let text;
   if (!d.manual) text = d.shotMs > 0 ? 'Extração em andamento com a receita: o modo manual liga no próximo shot.'
-                                    : 'Ligue o modo manual: a próxima extração segue o dial.';
+                                    : 'Ativando o modo manual…';
   else if (d.running) text = 'Extraindo: a pressão segue o dial. Para no peso alvo (' + fmt(d.targetweight - d.weightoffset, 1) + ' g).';
   else if (d.shotMs > 0) text = 'Peso alvo atingido.';
-  else text = 'Pronto: ligue a extração na máquina.';
+  else text = 'Modo manual: ligue a extração na máquina e a pressão segue o dial.';
   $('noticeText').textContent = text;
 }
 

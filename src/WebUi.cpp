@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 #include <SD.h>
+#include <lwip/sockets.h>
+#include <esp_partition.h>
 
 #include "BleScale.h"
 #include "BuildOptions.h"
@@ -96,19 +98,56 @@ static String getContentType(String filename) {
   return "text/plain";
 }
 
+// WebServer::streamFile can hold loop() for 10 s per stalled write (the core retries a
+// full socket ten times, 1 s each).
+static const uint32_t FILE_SEND_BUDGET_MS = 3000;
+
+static void streamFileWithin(File &file, const String &contentType) {
+  server.setContentLength(file.size());
+  server.send(200, contentType, "");
+  WiFiClient client = server.client();
+  int fd = client.fd();
+  uint8_t buf[1436];
+  uint32_t start = millis();
+  size_t left = file.size();
+  while (left && fd >= 0) {
+    int n = file.read(buf, min(left, sizeof(buf)));
+    if (n <= 0) break;
+    int sent = 0;
+    while (sent < n) {
+      if (millis() - start > FILE_SEND_BUDGET_MS) {
+        Log.printf("[http] %s: client too slow, dropped after %lu ms (%u bytes left)\n", server.uri().c_str(),
+                   (unsigned long)(millis() - start), (unsigned)(left - sent));
+        client.stop();
+        return;
+      }
+      int r = ::send(fd, buf + sent, n - sent, MSG_DONTWAIT);
+      if (r > 0) { sent += r; continue; }
+      if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { client.stop(); return; }
+      delay(2);
+    }
+    left -= n;
+  }
+  uint32_t took = millis() - start;
+  if (took > 500) Log.printf("[http] %s: %u bytes took %lu ms\n", server.uri().c_str(), (unsigned)file.size(), (unsigned long)took);
+}
+
 static void handleFileRequest() {
+  crumbRequest(server.uri().c_str());
   String path = server.uri();
   if (path.endsWith("/")) path += "index.html";
 
   String contentType = getContentType(path);
 
+  crumb("http:sd open");
   File file = SD.open(path);
+  crumb("http:sd stream");
   if (!file || file.isDirectory()) {
     server.send(404, "text/plain", "File Not Found");
     return;
   }
 
-  server.streamFile(file, contentType);
+  streamFileWithin(file, contentType);
   file.close();
 }
 
@@ -177,6 +216,7 @@ static void handleUpload() {
 }
 
 static void handleAdjust() {
+  crumbRequest(server.uri().c_str());
   String var = server.arg("var");
   int val = server.arg("val").toInt();
   // abs=1: val is the new value (typed in the page) instead of a step
@@ -237,6 +277,7 @@ static void handleAdjust() {
 }
 
 static void handleTemp() {
+  crumbRequest(server.uri().c_str());
   // Create JSON document
   StaticJsonDocument<128> doc;
   doc["temp"] = input - offset;
@@ -250,6 +291,7 @@ static void handleTemp() {
 }
 
 static void handleGetValues() {
+  crumbRequest(server.uri().c_str());
   lastPagePollAt = millis();
 
   StaticJsonDocument<1024> doc;
@@ -322,6 +364,7 @@ static void handleCorsPreflight() {
 }
 
 static void handleProfiles() {
+  crumbRequest(server.uri().c_str());
   sendCors();
   String list;
   profstore::list(list);
@@ -334,12 +377,13 @@ static void handleProfiles() {
 }
 
 static void handleProfile() {
+  crumbRequest(server.uri().c_str());
   sendCors();
   String id = server.arg("id");
   if (!profstore::validId(id.c_str())) { server.send(400, "text/plain", "Invalid id"); return; }
   File f = SD.open(String(profstore::DIR) + "/" + id + ".json", FILE_READ);
   if (!f) { server.send(404, "text/plain", "Profile not found"); return; }
-  server.streamFile(f, "application/json");
+  streamFileWithin(f, "application/json");
   f.close();
 }
 
@@ -377,6 +421,7 @@ static void handleDeleteProfile() {
 }
 
 static void handleSelectProfile() {
+  crumbRequest(server.uri().c_str());
   sendCors();
   if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
   String err = selectProfile(server.arg("id"));
@@ -386,25 +431,20 @@ static void handleSelectProfile() {
 }
 
 static void handleManual() {
+  crumbRequest(server.uri().c_str());
   sendCors();
-  if (server.hasArg("on")) {
-    bool on = server.arg("on") == "1";
-    if (on != manualOn) {
-      if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
-      manualOn = on;
-      Log.printf("[manual] %s\n", on ? "on" : "off");
-    }
-  }
   if (server.hasArg("bar")) {
     float b = server.arg("bar").toFloat();
     if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
   }
+  if (server.hasArg("on")) manualRequest(server.arg("on") == "1");
   char out[48];
   snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
   server.send(200, "application/json", out);
 }
 
 static void handleReplay() {
+  crumbRequest(server.uri().c_str());
   sendCors();
   if (acDetected) { server.send(409, "text/plain", "A shot is running"); return; }
   if (server.method() == HTTP_GET) {
@@ -422,6 +462,7 @@ static void handleReplay() {
 }
 
 static void handlePressure() {
+  crumbRequest(server.uri().c_str());
   server.send(200, "text/plain", String(currentPressure, 2));
 }
 
@@ -449,6 +490,7 @@ static void getCurrentTheme() {
 // /logData?from=N -> log text written since N. The headers carry what the page needs
 // to ask for the next chunk and to notice a reboot or a buffer overrun.
 static void handleLogData() {
+  crumbRequest(server.uri().c_str());
   uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
   uint32_t dropped = 0;
   String text;
@@ -491,7 +533,7 @@ void setupServerRoutes() {
       server.send(500, "text/plain", "File not found");
       return;
     }
-    server.streamFile(file, "text/html");
+    streamFileWithin(file, "text/html");
     file.close();
   });
 
@@ -505,7 +547,7 @@ void setupServerRoutes() {
       return;
     }
 
-    server.streamFile(file, "application/json");
+    streamFileWithin(file, "application/json");
 
     file.close();
 
@@ -595,6 +637,7 @@ void setupServerRoutes() {
   server.on("/temp", handleTemp);
   server.on("/getValues", handleGetValues);
   server.on("/scaleSearch", HTTP_POST, []() {
+    crumbRequest("/scaleSearch");
     scaleSearchRequested = true;
     server.send(200, "text/plain", "ok");
   });
@@ -606,6 +649,17 @@ void setupServerRoutes() {
     server.send_P(200, "text/html", LOG_PAGE);
   });
   server.on("/logData", HTTP_GET, handleLogData);
+  server.on("/coredump", HTTP_GET, [] {
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    if (!p) { server.send(404, "text/plain", "no coredump partition"); return; }
+    server.setContentLength(p->size);
+    server.send(200, "application/octet-stream", "");
+    static uint8_t chunk[1024];
+    for (size_t off = 0; off < p->size; off += sizeof(chunk)) {
+      esp_partition_read(p, off, chunk, sizeof(chunk));
+      server.client().write(chunk, sizeof(chunk));
+    }
+  });
   server.on("/steamtest", HTTP_GET, handleSteamTest);
 #if SHOT_TEST
   // Bench only (-DSHOT_TEST=1): a synthetic 30 s shot through the real recorder.

@@ -11,3 +11,8 @@ extern bool dbgStatusOn;
 void debugStatus();
 const char *resetReasonText(esp_reset_reason_t r);
 void rebootIfLoopStallsSoHeaterCannotStayOn();
+
+void crumb(const char *where);
+void crumbRequest(const char *uri);
+void logCrumbsAfterReset(esp_reset_reason_t r);
+void logCoreDump();

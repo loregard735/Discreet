@@ -17,6 +17,10 @@ extern bool manualOn;
 extern float manualBar;
 constexpr float MANUAL_MAX_BAR = 9;
 
+constexpr unsigned long MANUAL_LEASE_MS = 5000;
+void manualRequest(bool on);
+void manualLoop();
+
 String selectProfile(const String &id);
 
 void profilesBegin();

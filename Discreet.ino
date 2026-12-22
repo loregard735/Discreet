@@ -20,6 +20,7 @@ void setup() {
   delay(2000);
   logBootId = esp_random();
   Log.printf("--- boot, reset reason: %s ---\n", resetReasonText(esp_reset_reason()));
+  logCrumbsAfterReset(esp_reset_reason());
 
   pinMode(BUZZER_PIN, OUTPUT);
 
@@ -60,15 +61,17 @@ void setup() {
 }
 
 void loop() {
-  wifiKeepAlive();
-  if (!acDetected) shotRec.saveIfPending();   // SD write after the shot, never during it
-  saveRecipeIfChanged();
-  ArduinoOTA.handle();
-  server.handleClient();
-  GetPressure();
-  runPID();
-  steam();
-  steamTest();
-  debugStatus();
-  shotLoop();
+  crumb("wifi"); wifiKeepAlive();
+  crumb("shotsave"); if (!acDetected) shotRec.saveIfPending();
+  crumb("recipe"); saveRecipeIfChanged();
+  crumb("ota"); ArduinoOTA.handle();
+  crumb("http"); server.handleClient();
+  crumb("pressure"); GetPressure();
+  crumb("pid"); runPID();
+  crumb("steam"); steam();
+  crumb("steamtest"); steamTest();
+  crumb("dbg"); debugStatus();
+  crumb("manual"); manualLoop();
+  crumb("shot"); shotLoop();
+  crumb("end");
 }
