@@ -18,7 +18,11 @@ extern volatile bool bleScaleOn;
 // broadcasts answered before Bluetooth, 0 of 40 after it, scanning or not). So Bluetooth
 // waits this long after boot unless someone asks for the scale on the web page, and the
 // board announces itself (see Beacon.h).
+#ifdef WIFI_WINDOW_TEST_MS
+constexpr unsigned long WIFI_ONLY_MS = WIFI_WINDOW_TEST_MS;
+#else
 constexpr unsigned long WIFI_ONLY_MS = 10UL * 60 * 1000;
+#endif
 extern bool scaleBleStarted;
 extern volatile bool scaleSearchRequested;
 

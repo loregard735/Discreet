@@ -18,9 +18,12 @@ TaskHandle_t httpTask = nullptr;
 
 void serve(void *) {
   for (;;) {
+    wifiWindowLoop();
     wifiKeepAlive();
-    ArduinoOTA.handle();
-    server.handleClient();
+    if (!wifiWindowClosed()) {
+      ArduinoOTA.handle();
+      server.handleClient();
+    }
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }

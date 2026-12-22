@@ -57,6 +57,7 @@ void loadSDConfig() {
     PIDonly = doc["PIDonly"] | PIDonly;
     bleScaleOn = doc["bleScale"] | true;
     weightStopOn = doc["weightStop"] | true;
+    wifiWindowOnly = doc["wifiWindowOnly"] | false;
     // Recipe saved from the brew screen (saveRecipeIfChanged)
     pressuresetpoint    = constrain((int)(doc["pressure"]    | pressuresetpoint), 3, 13);
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);

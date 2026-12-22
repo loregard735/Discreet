@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <WiFi.h>
 
+#include "BleScale.h"
 #include "Beacon.h"
 #include "Buzzer.h"
 #include "HttpTask.h"
@@ -12,11 +13,17 @@
 #include "Routes.h"
 #include "Shot.h"
 #include "WebLog.h"
+#include "WebUi.h"
 
 String ssid;
 String password;
 
+bool wifiWindowOnly = false;
+
 static bool wifiUp = false;
+static volatile unsigned long wifiWindowEndMs = WIFI_ONLY_MS;
+static volatile bool wifiClosed = false;
+static volatile bool extendRequested = false;
 static const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
 static const unsigned long BEACON_MS = 2000;
 static const unsigned long PAGE_GONE_MS = 5000;
@@ -69,6 +76,7 @@ static bool nobodyConnected() {
 }
 
 void wifiKeepAlive() {
+  if (wifiClosed) return;
   static unsigned long lastTry = 0;
   static unsigned long lastAnnounce = 0;
   if (WiFi.status() == WL_CONNECTED) {
@@ -116,4 +124,39 @@ void otaBegin() {
     Log.printf("[ota] update failed (error %u), heater and pump released\n", (unsigned)e);
   });
   ArduinoOTA.begin(); // Start OTA service
+}
+
+bool wifiWindowClosed() { return wifiClosed; }
+
+void wifiExtendWindow() { extendRequested = true; }
+
+long wifiOffInS() {
+  if (!wifiWindowOnly || wifiClosed) return -1;
+  long left = (long)(wifiWindowEndMs - millis());
+  return left > 0 ? left / 1000 : 0;
+}
+
+void wifiWindowLoop() {
+  if (extendRequested) {
+    extendRequested = false;
+    wifiWindowEndMs = millis() + WIFI_ONLY_MS;
+    if (wifiClosed) {
+      Log.println("[wifi] window extended, Wi-Fi on");
+      wifiUp = false;
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(ssid.c_str(), password.c_str());
+      server.begin();
+      ArduinoOTA.begin();
+      wifiClosed = false;
+    }
+    return;
+  }
+  if (!wifiWindowOnly || wifiClosed || otaActive) return;
+  if ((long)(millis() - wifiWindowEndMs) < 0) return;
+  Log.println("[wifi] window over, Wi-Fi off");
+  wifiClosed = true;
+  server.stop();
+  ArduinoOTA.end();
+  MDNS.end();
+  WiFi.mode(WIFI_OFF);
 }

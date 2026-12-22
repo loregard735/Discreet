@@ -223,6 +223,14 @@ The probe sits outside the boiler, so there's a difference between boiler temp a
 
 ---
 
+## Wi-Fi só nos primeiros 10 minutos
+
+Por padrão o Wi-Fi fica ligado o tempo todo. Com `"wifiWindowOnly": true` no `config.json`, a máquina desliga o Wi-Fi 10 minutos depois de ligada, mesmo com a página aberta (uma gravação OTA em andamento termina antes). Nesse momento a página perde a conexão, mas a máquina continua aquecendo e a busca da balança Bluetooth começa. A página de status mostra a contagem em `wifiOffInS` (`/getValues`).
+
+Para voltar a ter Wi-Fi, desligue e ligue a máquina. O app por Bluetooth, que poderá reabrir a janela sem religar a máquina, vem na próxima entrega.
+
+---
+
 ## OTA Updates
 
 Firmware can be updated over Wi-Fi using Arduino OTA:

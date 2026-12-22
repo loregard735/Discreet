@@ -21,6 +21,7 @@
 #include "Shot.h"
 #include "Steam.h"
 #include "Storage.h"
+#include "WifiLink.h"
 #include "WebLog.h"
 
 using comm::Request;
@@ -124,6 +125,7 @@ static Response handleSaveConfig(const Request &req) {
     if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
     if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
     doc["profileId"] = profileOn ? activeProfileId : "";
+    if (!doc.containsKey("wifiWindowOnly")) doc["wifiWindowOnly"] = wifiWindowOnly;
   });
   if (!read) return busy();
   doc.remove("profile");
@@ -154,6 +156,7 @@ static Response handleSaveConfig(const Request &req) {
     PIDonly       = doc["PIDonly"] | PIDonly;
     bleScaleOn    = doc["bleScale"] | true;
     weightStopOn  = doc["weightStop"] | true;
+    wifiWindowOnly = doc["wifiWindowOnly"] | false;
     recipeChanged();
   });
   if (!applied) return busy();
@@ -347,6 +350,8 @@ static Response handleGetValues(const Request &req) {
     if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
       doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
     doc["weightStop"] = weightStopOn;
+    long wifiOff = wifiOffInS();
+    if (wifiOff >= 0) doc["wifiOffInS"] = wifiOff;
     doc["profile"] = profileOn ? activeProfile.name : "";
     doc["profileId"] = profileOn ? activeProfileId : "";
     doc["manual"] = manualOn;
