@@ -18,6 +18,15 @@ static const unsigned long STEAM_PUMP_MAX_MS = 60000;
 static const unsigned long PUMP_SWITCH_ON_WINDOW_MS = 300;
 static const unsigned long PUMP_SWITCH_OFF_MS = 1000;
 static bool steamTestTimedOut = false;
+
+static const int           STEAM_PULSE_POWER    = 130;
+static const unsigned long STEAM_PULSE_ON_MS    = 50;
+static const unsigned long STEAM_PULSE_EVERY_MS = 500;
+static const float         STEAM_PULSE_POWER_STALL_BAR = 4.8;
+static const float         STEAM_OPEN_BAR       = 1.8;
+static const float         STEAM_READY_MARGIN_C = 5;
+static const float         STEAM_G_PER_PULSE    = 0.2;
+static const float         STEAM_WATER_CAP_G    = 80;
 bool steamLeverHeld = false;
 volatile bool steamMode = false;
 bool inSteamMode() { return steamMode; }
@@ -27,6 +36,9 @@ void steamTest() {
   static unsigned long lastLow = 0, lastLog = 0, pumpOnSince = 0;
   static bool pumpOn = false;
   static int lastPower = -1;
+  static bool ready = false, capped = false;
+  static unsigned long lastAutoPulse = 0;
+  static int autoPulses = 0;
 
   unsigned long now = millis();
   if (digitalRead(zeroCrossPin) == LOW) lastLow = now;
@@ -49,6 +61,14 @@ void steamTest() {
     pumpOn = false;
     lastPower = -1;
     steamTestTimedOut = false;
+    ready = false;
+    capped = false;
+    autoPulses = 0;
+  }
+
+  if (!ready && input >= steamSetpoint - STEAM_READY_MARGIN_C) {
+    ready = true;
+    Log.println("[steam] ready: refill pulses on while the wand is open");
   }
 
   bool phaseOn = true;
@@ -61,21 +81,37 @@ void steamTest() {
     }
     phaseOn = dt % pulseEveryMs < pulseOnMs;
   }
-  bool want = ac && steamTestPower > 0 && phaseOn && !steamTestTimedOut;
+  bool manual = steamTestPower > 0;
+  bool autoOn = false;
+  if (!manual && ac && ready && !capped) {
+    if (autoPulses * STEAM_G_PER_PULSE >= STEAM_WATER_CAP_G) {
+      capped = true;
+      Log.printf("[steam] %.0f g refilled: pulses stop until steam mode is entered again\n", STEAM_WATER_CAP_G);
+    } else if (currentPressure < STEAM_OPEN_BAR) {
+      float load = constrain(1 - currentPressure / STEAM_PULSE_POWER_STALL_BAR, 0.3f, 1.0f);
+      if (now - lastAutoPulse >= (unsigned long)(STEAM_PULSE_EVERY_MS * load)) {
+        lastAutoPulse = now;
+        autoPulses++;
+      }
+    }
+    autoOn = now - lastAutoPulse < STEAM_PULSE_ON_MS;
+  }
+  int wantPower = manual ? steamTestPower : STEAM_PULSE_POWER;
+  bool want = ac && ((manual && phaseOn) || autoOn) && !steamTestTimedOut;
   if (want && !pumpOn) pumpOnSince = now;
   if (want && now - pumpOnSince > STEAM_PUMP_MAX_MS) {
     steamTestTimedOut = true;
     want = false;
     Log.println("[steam] pump on for 60 s: stopped, set p again to resume");
   }
-  int power = want ? steamTestPower : 0;
+  int power = want ? wantPower : 0;
   if (power != lastPower) { pump.setBrightness(power); lastPower = power; }
   pumpOn = want;
 
   if (now - lastLog >= STEAM_LOG_MS) {
     lastLog = now;
     Log.printf("[steam] %lu,%.1f,%.2f,%d,%d,%d,%d\n", now, input - offset, currentPressure,
-               pressureRaw, pressureRawAvg, ac ? 1 : 0, pumpOn ? steamTestPower : 0);
+               pressureRaw, pressureRawAvg, ac ? 1 : 0, power);
   }
 }
 
