@@ -1,3 +1,4 @@
+#include "src/BleCore.h"
 #include "src/BleScale.h"
 #include "src/ConfigFile.h"
 #include "src/Diagnostics.h"
@@ -27,6 +28,7 @@ void setup() {
 
   loadSDConfig();
   startWiFi();
+  bleBegin();
 
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();

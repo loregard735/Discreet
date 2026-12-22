@@ -1,3 +1,4 @@
+#include "BleBonds.h"
 #include "BleProtocol.h"
 #include "Request.h"
 #include <cmath>
@@ -304,6 +305,20 @@ int main() {
   CHECK(!keepLink(false, true, false));
   CHECK(!keepLink(false, false, true));
   CHECK(keepLink(false, true, true));
+
+  {
+    using blebonds::bondToDelete;
+    const uint8_t peers[3][6] = {{1, 1, 1, 1, 1, 1}, {2, 2, 2, 2, 2, 2}, {3, 3, 3, 3, 3, 3}};
+    const uint8_t other[6] = {9, 9, 9, 9, 9, 9};
+    CHECK(bondToDelete(peers, 3, nullptr, nullptr) == 0);
+    CHECK(bondToDelete(peers, 3, other, other) == 0);
+    CHECK(bondToDelete(peers, 3, peers[0], nullptr) == 1);
+    CHECK(bondToDelete(peers, 3, peers[0], peers[1]) == 2);
+    CHECK(bondToDelete(peers, 3, peers[1], peers[0]) == 2);
+    CHECK(bondToDelete(peers, 2, peers[0], peers[1]) == -1);
+    CHECK(bondToDelete(peers, 1, peers[0], nullptr) == -1);
+    CHECK(bondToDelete(peers, 0, nullptr, nullptr) == -1);
+  }
 
   if (fails) { printf("%d failed\n", fails); return 1; }
   printf("all passed\n");

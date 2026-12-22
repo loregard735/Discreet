@@ -15,8 +15,8 @@
 #include "BleScale.h"
 
 #include <NimBLEDevice.h>
-#include <WiFi.h>
 
+#include "BleCore.h"
 #include "Buzzer.h"
 #include "Shot.h"
 #include "WifiLink.h"
@@ -175,7 +175,7 @@ class ScaleScanCallbacks : public NimBLEScanCallbacks {
     if (!dev->isConnectable()) return;
     // A scale already bonded to this ESP32 may advertise without the Timemore data
     // (directed advertising to its bonded central), so its address alone is enough.
-    bool match = NimBLEDevice::isBonded(dev->getAddress());
+    bool match = bleIsScaleAddress(dev->getAddress()) && NimBLEDevice::isBonded(dev->getAddress());
     for (uint8_t k = 0; !match && k < dev->getManufacturerDataCount(); k++) {
       std::string m = dev->getManufacturerData(k);   // company ID (LE) + data
       if (m.size() < 4 || (uint8_t)m[0] != 0xFF || (uint8_t)m[1] != 0xFF) continue;
@@ -236,6 +236,7 @@ static bool connectScale(NimBLEAdvertisedDevice* dev) {
   }
   Log.printf("Scale: ready, %s, battery %d%%, MTU %u, %s\n", scaleModelName, (int)scaleBattery,
              scaleClient->getMTU(), NimBLEDevice::isBonded(dev->getAddress()) ? "bonded" : "not bonded");
+  bleRememberScale(scaleClient->getConnInfo().getIdAddress());
   return true;
 }
 
@@ -248,14 +249,7 @@ static void scaleCleanup() {
 }
 
 static void startScaleBle() {
-  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off; with Wi-Fi off this
-  // only records the setting for the next mode(WIFI_STA)
-  WiFi.setSleep(true);
-  Log.printf("Scale: starting Bluetooth (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
-  NimBLEDevice::init("");
-  NimBLEDevice::setMTU(247);                      // as the brewscale app
-  NimBLEDevice::setSecurityAuth(true, false, true); // bond, Just Works, if the scale asks
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+  Log.printf("Scale: starting search (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
   const uint16_t listenAllTheTimeMs = 100;

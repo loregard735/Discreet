@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <WiFi.h>
 
+#include "BleCore.h"
 #include "BleScale.h"
 #include "Beacon.h"
 #include "Buzzer.h"
@@ -40,7 +41,7 @@ static void wifiOnConnected() {
 void startWiFi(){
 
   WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
-  WiFi.setSleep(false);
+  WiFi.setSleep(true);   // Bluetooth starts right after, and coexistence needs modem sleep
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -143,7 +144,7 @@ void wifiWindowLoop() {
     if (wifiClosed) {
       Log.println("[wifi] window extended, Wi-Fi on");
       wifiUp = false;
-      if (scaleBleStarted) WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
+      if (bleStarted()) WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
       WiFi.mode(WIFI_STA);
       WiFi.begin(ssid.c_str(), password.c_str());
       server.begin();
