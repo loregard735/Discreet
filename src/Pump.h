@@ -4,10 +4,11 @@
 
 #include "HttpTask.h"
 
-class PumpDimmer : public DimmableLight {
+class PumpDimmer : private DimmableLight {
  public:
   explicit PumpDimmer(int pin) : DimmableLight(pin) {}
   void setBrightness(uint8_t bri) { DimmableLight::setBrightness(otaActive ? 0 : bri); }
+  using DimmableLight::getBrightness;
 };
 
 extern int PressureTarget;

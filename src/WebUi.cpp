@@ -2,6 +2,7 @@
 
 #include <SD.h>
 #include <esp_partition.h>
+#include <new>
 
 #include "Diagnostics.h"
 #include "LogPage.h"
@@ -37,7 +38,7 @@ static void handleUpload() {
 static void sendResponse(const comm::Response &r) {
   for (auto &h : r.headers) server.sendHeader(h.first.c_str(), h.second.c_str());
   if (r.file.empty()) {
-    server.send(r.status, r.type.empty() ? nullptr : r.type.c_str(), String(r.body.c_str(), r.body.size()));
+    server.send_P(r.status, r.type.empty() ? "text/html" : r.type.c_str(), r.body.data(), r.body.size());
     return;
   }
   SdLock lock;
@@ -67,10 +68,22 @@ static void handleRequest() {
     sendResponse(staticFile(req.path));
     return;
   }
-  for (int i = 0; i < server.args(); i++) req.args.emplace_back(server.argName(i).c_str(), server.arg(i).c_str());
-  const String &plain = server.arg("plain");
-  req.body.assign(plain.c_str(), plain.length());
-  sendResponse(route(req));
+  comm::Response res;
+  try {
+    for (int i = 0; i < server.args(); i++) {
+      const String &name = server.argName(i);
+      if (name == "plain") continue;
+      req.args.emplace_back(name.c_str(), server.arg(i).c_str());
+    }
+    const String &plain = server.arg("plain");
+    req.body.assign(plain.c_str(), plain.length());
+    res = route(req);
+  } catch (const std::bad_alloc &) {
+    res = comm::Response();
+    res.status = 503;
+    res.body = "busy";
+  }
+  sendResponse(res);
 }
 
 void setupServerRoutes() {

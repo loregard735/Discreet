@@ -4,6 +4,7 @@
 // Safe to call from any task (the BLE scale and load cell tasks print too).
 
 #include <Arduino.h>
+#include <string>
 
 class WebLog : public Print {
 public:
@@ -23,9 +24,8 @@ public:
   // Bytes written since `from` (a value of `head` the caller got earlier).
   // Copies at most SIZE bytes; `dropped` says how many older ones were overwritten.
   // Returns the new head, to pass back as `from` next time.
-  uint32_t readSince(uint32_t from, String &out, uint32_t &dropped) {
-    char *tmp = (char *)malloc(SIZE + 1);
-    if (!tmp) { dropped = 0; return from; }
+  uint32_t readSince(uint32_t from, std::string &out, uint32_t &dropped) {
+    out.resize(SIZE);
 
     portENTER_CRITICAL(&mux);
     uint32_t h = head;
@@ -34,12 +34,10 @@ public:
     dropped = from < oldest ? oldest - from : 0;
     uint32_t start = from < oldest ? oldest : from;
     size_t len = h - start;
-    for (size_t i = 0; i < len; i++) tmp[i] = buf[(start + i) % SIZE];
+    for (size_t i = 0; i < len; i++) out[i] = buf[(start + i) % SIZE];
     portEXIT_CRITICAL(&mux);
 
-    tmp[len] = '\0';
-    out = tmp;
-    free(tmp);
+    out.resize(len);
     return h;
   }
 

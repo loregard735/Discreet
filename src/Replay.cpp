@@ -51,10 +51,10 @@ static String readRecipe(JsonObjectConst r) {
   return "";
 }
 
-String replayArm(const String &body) {
+String replayArm(const char *body, size_t len) {
   replayCancel();
-  if (body.length() < 2 || body.length() > MAX_BODY) return "Empty or too large";
-  const char *begin = body.c_str(), *end = begin + body.length();
+  if (len < 2 || len > MAX_BODY) return "Empty or too large";
+  const char *begin = body, *end = begin + len;
   const char *traceAt = replaybody::findTopKey(begin, end, "manualTrace");
   if (replaybody::isNullValue(traceAt, end)) traceAt = nullptr;
 
@@ -67,7 +67,7 @@ String replayArm(const String &body) {
     filter["profileDoc"] = true;
     DynamicJsonDocument doc(profstore::DOC_SIZE);
     if (!doc.capacity()) return "Out of memory";
-    DeserializationError e = deserializeJson(doc, begin, body.length(), DeserializationOption::Filter(filter));
+    DeserializationError e = deserializeJson(doc, begin, len, DeserializationOption::Filter(filter));
     if (e) return String("Invalid JSON: ") + e.c_str();
     JsonObjectConst o = doc.as<JsonObjectConst>();
     if (o.isNull()) return "Body must be a JSON object";

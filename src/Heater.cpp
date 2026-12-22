@@ -139,6 +139,7 @@ static void driveSSR() {
 static const unsigned long OTA_LOG_MS = 1000;
 
 static void holdHeaterOffForOta() {
+  bool wasOn = digitalRead(SSR_PIN);
   digitalWrite(SSR_PIN, LOW);
   unsigned long now = millis();
   if (now - lastPIDTime >= PID_INTERVAL) {
@@ -148,7 +149,7 @@ static void holdHeaterOffForOta() {
   static unsigned long lastLog = 0;
   if (now - lastLog >= OTA_LOG_MS) {
     lastLog = now;
-    Log.printf("[ota] heater %s pump %d\n", digitalRead(SSR_PIN) ? "on" : "off", pump.getBrightness());
+    Log.printf("[ota] heater was %s pump %d\n", wasOn ? "on" : "off", pump.getBrightness());
   }
 }
 

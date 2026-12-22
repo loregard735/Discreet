@@ -50,7 +50,7 @@ void setup() {
 
   startMDNS();
 
-  xTaskCreate(scaleTask, "scale", 8192, NULL, 1, NULL);
+  xTaskCreatePinnedToCore(scaleTask, "scale", 8192, NULL, 1, NULL, 0);
   loadCellBegin();
 
   printConfig();

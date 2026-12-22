@@ -12,7 +12,7 @@
 enum ReplayMode { REPLAY_NONE, REPLAY_CLASSIC, REPLAY_PROFILE, REPLAY_MANUAL };
 
 // body: the POST body. Returns "" or what is wrong; a rejected body leaves nothing armed.
-String replayArm(const String &body);
+String replayArm(const char *body, size_t len);
 void replayCancel();
 bool replayArmed();
 const char *replayLabel();

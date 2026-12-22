@@ -125,18 +125,30 @@ static Response handleSaveConfig(const Request &req) {
     if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
     if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
     doc["profileId"] = profileOn ? activeProfileId : "";
-    if (!doc.containsKey("wifiWindowOnly")) doc["wifiWindowOnly"] = wifiWindowOnly;
   });
   if (!read) return busy();
-  doc.remove("profile");
 
+  DynamicJsonDocument merged(1536);
+  if (!merged.capacity()) return busy();
   {
     SdLock lock;
+    File in = SD.open("/config.json", FILE_READ);
+    if (in) {
+      if (deserializeJson(merged, in)) merged.clear();
+      in.close();
+    }
+    if (!merged.is<JsonObject>()) merged.to<JsonObject>();
+    for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
+    merged.remove("profile");
+    if (merged.overflowed()) return text(500, "Config too large");
+
+    File out = SD.open("/config.tmp", FILE_WRITE);
+    if (!out) return text(500, "Write failed");
+    bool ok = serializeJsonPretty(merged, out) > 0;
+    out.close();
+    if (!ok) return text(500, "Write failed");
     SD.remove("/config.json");
-    File file = SD.open("/config.json", FILE_WRITE);
-    if (!file) return text(500, "Write failed");
-    serializeJson(doc, file);
-    file.close();
+    if (!SD.rename("/config.tmp", "/config.json")) return text(500, "Write failed");
   }
 
   bool applied = runInLoop([&] {
@@ -153,10 +165,10 @@ static Response handleSaveConfig(const Request &req) {
     setpoint      = steamMode ? steamSetpoint : brewSetpoint();
     shotBoostC    = newBoost;
     shotBoostSecs = (int)newBoostS;
-    PIDonly       = doc["PIDonly"] | PIDonly;
-    bleScaleOn    = doc["bleScale"] | true;
-    weightStopOn  = doc["weightStop"] | true;
-    wifiWindowOnly = doc["wifiWindowOnly"] | false;
+    PIDonly       = merged["PIDonly"] | PIDonly;
+    bleScaleOn    = merged["bleScale"] | true;
+    weightStopOn  = merged["weightStop"] | true;
+    wifiWindowOnly = merged["wifiWindowOnly"] | false;
     recipeChanged();
   });
   if (!applied) return busy();
@@ -490,14 +502,13 @@ static Response handleManual(const Request &req) {
 
 static Response handleReplay(const Request &req) {
   crumbRequest(req.path.c_str());
-  String body = req.method == comm::GET ? String() : String(req.body.c_str());
   return inLoop([&] {
     if (acDetected) return text(409, "A shot is running");
     if (req.method == comm::GET) {
       if (req.arg("cancel") == "1") replayCancel();
       return text(200, "OK");
     }
-    String err = replayArm(body);
+    String err = replayArm(req.body.data(), req.body.size());
     if (err.length()) {
       Log.printf("[replay] rejected: %s\n", err.c_str());
       return text(400, err);
@@ -521,9 +532,8 @@ static Response handleLogData(const Request &req) {
   crumbRequest(req.path.c_str());
   uint32_t from = strtoul(req.arg("from").c_str(), nullptr, 10);
   uint32_t dropped = 0;
-  String logText;
-  uint32_t next = Log.readSince(from, logText, dropped);
-  Response r = text(200, logText);
+  Response r;
+  uint32_t next = Log.readSince(from, r.body, dropped);
   r.headers = {
     {"Cache-Control", "no-store"},
     {"X-Log-Next", std::to_string(next)},

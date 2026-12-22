@@ -248,8 +248,9 @@ static void scaleCleanup() {
 }
 
 static void startScaleBle() {
-  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
-  if (!wifiWindowClosed()) WiFi.setSleep(true);
+  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off; with Wi-Fi off this
+  // only records the setting for the next mode(WIFI_STA)
+  WiFi.setSleep(true);
   Log.printf("Scale: starting Bluetooth (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(247);                      // as the brewscale app

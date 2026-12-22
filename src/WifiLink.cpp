@@ -143,8 +143,8 @@ void wifiWindowLoop() {
     if (wifiClosed) {
       Log.println("[wifi] window extended, Wi-Fi on");
       wifiUp = false;
+      if (scaleBleStarted) WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
       WiFi.mode(WIFI_STA);
-      if (scaleBleStarted) WiFi.setSleep(true);   // mode() reset it; Bluetooth needs it
       WiFi.begin(ssid.c_str(), password.c_str());
       server.begin();
       ArduinoOTA.begin();
