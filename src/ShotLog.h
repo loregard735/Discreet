@@ -3,7 +3,8 @@
 //
 // While a shot runs, loop() calls sample() every SAMPLE_MS; the samples stay in RAM
 // so the shot itself never waits on the SD card. When the shot ends, finish() marks
-// it ready and loop() calls saveIfPending(), which writes, in one go:
+// it ready and loop() calls submitIfPending(), which hands the write to the storage
+// task (Storage.h). That job writes, in one go:
 //   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255, pump pressure target bar|null]
 //                      + with a profile: "profile" and "phaseMarks" [[t s, phase index], ...]
 //   /shots/index.csv   one summary line per shot, read by history.html
@@ -13,7 +14,9 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <Preferences.h>
+#include <atomic>
 #include <time.h>
+#include "Storage.h"
 #include "WebLog.h"
 #include "ProfileJson.h"
 
@@ -42,6 +45,11 @@ public:
   static const uint8_t MAX_MARKS = 16;
 
   void start(const ShotRecipe &r, const prof::Profile *ran, const char *ranId) {
+    if (saving()) {
+      Log.println("Shot: previous shot still saving, this one is not recorded");
+      recording = false;
+      return;
+    }
     recipe = r;
     hasRan = ran != nullptr;
     if (hasRan) ran_ = *ran;
@@ -86,9 +94,32 @@ public:
   }
 
   // Call from loop(); does nothing unless a finished shot is waiting.
-  void saveIfPending() {
+  void submitIfPending() {
     if (!pending) return;
+    saving_ = true;
+    if (!storageSubmit([this] {
+          save();
+          saving_ = false;
+        })) {
+      saving_ = false;
+      return;
+    }
     pending = false;
+  }
+
+  bool saving() const { return saving_; }
+
+  bool isRecording() const { return recording; }
+
+  // The page sends the phone's clock (the machine has no RTC and no internet).
+  static void setClock(uint32_t epochSec) {
+    struct timeval tv = {(time_t)epochSec, 0};
+    settimeofday(&tv, nullptr);
+  }
+  static bool clockValid() { return time(nullptr) > 1700000000; }
+
+private:
+  void save() {
     unsigned long t0 = millis();
 
     if (!SD.exists("/shots") && !SD.mkdir("/shots")) {
@@ -196,16 +227,6 @@ public:
                (unsigned long)id, durationMs / 1000.0, count, millis() - t0);
   }
 
-  bool isRecording() const { return recording; }
-
-  // The page sends the phone's clock (the machine has no RTC and no internet).
-  static void setClock(uint32_t epochSec) {
-    struct timeval tv = {(time_t)epochSec, 0};
-    settimeofday(&tv, nullptr);
-  }
-  static bool clockValid() { return time(nullptr) > 1700000000; }   // after Nov 2023
-
-private:
   struct Sample {
     uint32_t t_ms;
     float weight, pressure, temp;
@@ -231,6 +252,7 @@ private:
   char ranId[9] = "";
   bool recording = false;
   volatile bool pending = false;
+  std::atomic<bool> saving_{false};
 
   float lastWeight() const {
     for (int i = count - 1; i >= 0; i--) if (!isnan(samples[i].weight)) return samples[i].weight;

@@ -7,6 +7,7 @@
 #include "Diagnostics.h"
 #include "LogPage.h"
 #include "Routes.h"
+#include "Storage.h"
 #include "WebLog.h"
 
 WebServer server(80);
@@ -49,6 +50,7 @@ static void handleUpload() {
   static File uploadFile;
   HTTPUpload& upload = server.upload();
 
+  SdLock lock;
   if (upload.status == UPLOAD_FILE_START) {
     String filename = "/" + upload.filename;
     uploadFile = SD.open(filename, FILE_WRITE);
@@ -74,6 +76,7 @@ static void sendResponse(const comm::Response &r) {
     return;
   }
   crumb("http:sd open");
+  SdLock lock;
   File file = SD.open(r.file.c_str());
   crumb("http:sd stream");
   if (!file || file.isDirectory()) {

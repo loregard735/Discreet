@@ -27,6 +27,7 @@
 #include "ProfileEngine.h"
 #include "ProfileIds.h"
 #include "ProfileJson.h"
+#include "Storage.h"
 #include "WebLog.h"
 
 extern WebLog Log;
@@ -103,6 +104,7 @@ static String pathFor(const char *dir, const char *id, const char *ext) {
 // Loads profile `id` into p. Returns "" or why it could not.
 static String load(const char *id, prof::Profile &p) {
   if (!validId(id)) return "invalid id";
+  SdLock lock;
   File f = SD.open(pathFor(DIR, id, ".json"), FILE_READ);
   if (!f) return "profile not found";
   DynamicJsonDocument doc(DOC_SIZE);
@@ -115,6 +117,7 @@ static String load(const char *id, prof::Profile &p) {
 
 static String writeFile(const char *dir, const char *id, JsonVariantConst o) {
   String path = pathFor(dir, id, ".json"), tmp = pathFor(dir, id, ".tmp");
+  SdLock lock;
   File f = SD.open(tmp, FILE_WRITE);
   if (!f) return "cannot write the SD card";
   bool ok = serializeJson(o, f) == measureJson(o);
@@ -132,17 +135,21 @@ static String save(JsonObjectConst o) {
   if (err.length()) return err;
   const char *id = o["id"];
   if (!validId(id)) return "id must be 8 lowercase hex characters";
+  SdLock lock;
   if (!SD.exists(DIR) && !SD.mkdir(DIR)) return "cannot create /profiles";
   return writeFile(DIR, id, o);
 }
 
 static bool remove(const char *id) {
-  return validId(id) && SD.remove(pathFor(DIR, id, ".json"));
+  if (!validId(id)) return false;
+  SdLock lock;
+  return SD.remove(pathFor(DIR, id, ".json"));
 }
 
 // Calls fn(id, name, updated) for each profile file, stopping when fn returns false.
 template <typename Fn>
 static void forEachSummary(Fn fn) {
+  SdLock lock;
   File dir = SD.open(DIR);
   if (!dir) return;
   if (!dir.isDirectory()) { dir.close(); return; }
@@ -200,6 +207,7 @@ static bool findByName(const char *name, char id[ID_LEN + 1]) {
 // fn returns false. Returns "" or what is wrong with the file.
 template <typename Fn>
 static String forEachOld(Fn fn) {
+  SdLock lock;
   File f = SD.open(OLD_PATH, FILE_READ);
   if (!f) return "no profiles file";
   if (!f.find("\"profiles\"") || !f.find("[")) { f.close(); return "no \"profiles\" array"; }
@@ -218,6 +226,7 @@ static String forEachOld(Fn fn) {
 }
 
 static void removeDir(const char *dir) {
+  SdLock lock;
   File d = SD.open(dir);
   if (!d) return;
   for (File f = d.openNextFile(); f; f = d.openNextFile()) {
@@ -231,6 +240,7 @@ static void removeDir(const char *dir) {
 
 // /profiles.json -> /profiles/<new id>.json, once.
 static void migrate() {
+  SdLock lock;
   if (!SD.exists(OLD_PATH) || SD.exists(DIR)) return;
   static const char *NEW_DIR = "/profiles.new";
   removeDir(NEW_DIR);

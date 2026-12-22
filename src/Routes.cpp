@@ -20,6 +20,7 @@
 #include "Replay.h"
 #include "Shot.h"
 #include "Steam.h"
+#include "Storage.h"
 #include "WebLog.h"
 
 using comm::Request;
@@ -84,12 +85,14 @@ Response staticFile(const std::string &path) {
 }
 
 static Response handleRoot(const Request &) {
+  SdLock lock;
   if (SD.exists("/app.html")) return fileResponse("/app.html", "text/html");
   if (SD.exists("/index.html")) return fileResponse("/index.html", "text/html");
   return text(500, "File not found");
 }
 
 static Response handleGetConfig(const Request &) {
+  SdLock lock;
   if (!SD.exists("/config.json")) {
     Log.println("Failed to open config.json");
     return text(500, "Config not found");
@@ -125,11 +128,14 @@ static Response handleSaveConfig(const Request &req) {
   if (!read) return busy();
   doc.remove("profile");
 
-  SD.remove("/config.json");
-  File file = SD.open("/config.json", FILE_WRITE);
-  if (!file) return text(500, "Write failed");
-  serializeJson(doc, file);
-  file.close();
+  {
+    SdLock lock;
+    SD.remove("/config.json");
+    File file = SD.open("/config.json", FILE_WRITE);
+    if (!file) return text(500, "Write failed");
+    serializeJson(doc, file);
+    file.close();
+  }
 
   bool applied = runInLoop([&] {
     Kp = newKp;
@@ -163,6 +169,7 @@ static Response handleApplyTheme(const Request &req) {
 
   String sourcePath = "/" + themeName;
   String targetPath = "/global.css";
+  SdLock lock;
   if (!SD.exists(sourcePath)) return text(404, "Theme not found");
 
   File sourceFile = SD.open(sourcePath, FILE_READ);
@@ -188,6 +195,7 @@ static Response handleApplyTheme(const Request &req) {
 }
 
 static Response handleGetCurrentTheme(const Request &) {
+  SdLock lock;
   if (!SD.exists("/currentTheme.txt")) return text(200, "None");
   File file = SD.open("/currentTheme.txt");
   if (!file) return text(500, "Error");
@@ -197,6 +205,7 @@ static Response handleGetCurrentTheme(const Request &) {
 }
 
 static Response handleListFiles(const Request &) {
+  SdLock lock;
   File root = SD.open("/");
   if (!root || !root.isDirectory()) return text(500, "[]", "application/json");
 
@@ -219,6 +228,7 @@ static Response handleDelete(const Request &req) {
   String filename = argStr(req, "name");
   if (!filename.startsWith("/")) filename = "/" + filename;
 
+  SdLock lock;
   if (!SD.exists(filename)) return text(404, "File Not Found");
   if (SD.remove(filename)) return text(200, "File deleted successfully");
   return text(500, "Failed to delete file");
@@ -382,6 +392,7 @@ static Response handleProfile(const Request &req) {
   String id = argStr(req, "id");
   if (!profstore::validId(id.c_str())) return text(400, "Invalid id");
   String path = String(profstore::DIR) + "/" + id + ".json";
+  SdLock lock;
   if (!SD.exists(path)) return text(404, "Profile not found");
   return fileResponse(path, "application/json");
 }
@@ -563,7 +574,6 @@ static Response handleShotTest(const Request &) {
       if (t == 27000) shotRec.pumpStopped(t);
     }
     shotRec.finish(30000);
-    shotRec.saveIfPending();
     return text(200, "ok");
   });
 }

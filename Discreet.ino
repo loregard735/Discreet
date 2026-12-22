@@ -11,6 +11,7 @@
 #include "src/Pump.h"
 #include "src/Shot.h"
 #include "src/Steam.h"
+#include "src/Storage.h"
 #include "src/WebUi.h"
 #include "src/WifiLink.h"
 
@@ -30,6 +31,7 @@ void setup() {
 
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();
+  storageBegin();
   profilesBegin();
 
   otaBegin();
@@ -63,7 +65,7 @@ void setup() {
 
 void loop() {
   crumb("wifi"); wifiKeepAlive();
-  crumb("shotsave"); if (!acDetected) shotRec.saveIfPending();
+  crumb("shotsave"); if (!acDetected) shotRec.submitIfPending();
   crumb("recipe"); saveRecipeIfChanged();
   crumb("ota"); ArduinoOTA.handle();
   crumb("http"); server.handleClient();

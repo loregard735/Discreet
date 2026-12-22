@@ -9,6 +9,7 @@
 #include "Pins.h"
 #include "Profiles.h"
 #include "Shot.h"
+#include "Storage.h"
 #include "WebLog.h"
 #include "WifiLink.h"
 
@@ -18,6 +19,7 @@ static bool recipeDirty = false;
 static unsigned long recipeChangedAt = 0;
 
 void startSD(){
+  SdLock lock;
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS)) {
     Log.println("SD card initialization failed!");
@@ -29,6 +31,7 @@ void startSD(){
 }
 
 void loadSDConfig() {
+  SdLock lock;
   startSD();
 
   // Read config
@@ -88,6 +91,7 @@ void recipeChanged() {
 }
 
 // The recipe keys of config.json (setpoint is the brew one, even in steam mode).
+// Strings are copied: the document outlives this call.
 static void putRecipe(JsonDocument &doc) {
   doc["setpoint"]     = setpointBoot - offset;
   doc["targetWeight"] = targetWeight;
@@ -96,25 +100,20 @@ static void putRecipe(JsonDocument &doc) {
   doc["preinfusion"]  = preinftime;
   doc["prePressure"]  = PrePressureSetpoint;
   doc["bloom"]        = bloomtime;
-  doc["profileId"]    = profileOn ? activeProfileId : "";
-  doc.remove("profile");
+  doc["profileId"]    = String(profileOn ? activeProfileId : "");
 }
 
-// Rewrites config.json with the current recipe, keeping everything else in it
-// (Wi-Fi, PID, offsets). Written to a temporary file first, so a failed write
-// cannot lose the Wi-Fi password. Never during a shot.
-void saveRecipeIfChanged() {
-  if (!recipeDirty || acDetected || millis() - recipeChangedAt < 3000) return;
-  recipeDirty = false;
-
-  StaticJsonDocument<1024> doc;
+static void writeRecipe(const JsonDocument &recipe, const String &summary) {
+  DynamicJsonDocument doc(1024);
+  if (!doc.capacity()) { Log.println("[cfg] recipe not saved: out of memory"); return; }
   File in = SD.open("/config.json", FILE_READ);
   if (!in) { Log.println("[cfg] recipe not saved: no config.json"); return; }
   DeserializationError err = deserializeJson(doc, in);
   in.close();
   if (err) { Log.printf("[cfg] recipe not saved: config.json unreadable (%s)\n", err.c_str()); return; }
 
-  putRecipe(doc);
+  for (JsonPairConst kv : recipe.as<JsonObjectConst>()) doc[kv.key()] = kv.value();
+  doc.remove("profile");
   File out = SD.open("/config.tmp", FILE_WRITE);
   if (!out) { Log.println("[cfg] recipe not saved: cannot write"); return; }
   bool ok = serializeJsonPretty(doc, out) > 0;
@@ -123,9 +122,20 @@ void saveRecipeIfChanged() {
     Log.println("[cfg] recipe not saved: write failed");
     return;
   }
-  Log.printf("[cfg] recipe saved: %.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g), profile '%s'\n",
-             setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
-             targetWeight, weightOffset, profileOn ? activeProfile.name : "");
+  Log.printf("[cfg] recipe saved: %s\n", summary.c_str());
+}
+
+void saveRecipeIfChanged() {
+  if (!recipeDirty || acDetected || millis() - recipeChangedAt < 3000) return;
+
+  StaticJsonDocument<256> recipe;
+  putRecipe(recipe);
+  char summary[160];
+  snprintf(summary, sizeof(summary), "%.0f C, %d bar, preinfusion %ds @ %d bar, bloom %ds, target %.1f g (-%.1f g), profile '%s'",
+           setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
+           targetWeight, weightOffset, profileOn ? activeProfile.name : "");
+  String text = summary;
+  if (storageSubmit([recipe, text] { writeRecipe(recipe, text); })) recipeDirty = false;
 }
 
 float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,
