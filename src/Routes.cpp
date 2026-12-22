@@ -1,5 +1,8 @@
 #include "Routes.h"
 
+#include <functional>
+#include <memory>
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <SD.h>
@@ -10,6 +13,7 @@
 #include "Diagnostics.h"
 #include "Heater.h"
 #include "LoadCell.h"
+#include "LoopBridge.h"
 #include "ProfileStore.h"
 #include "Profiles.h"
 #include "Pump.h"
@@ -35,6 +39,14 @@ static Response json(JsonDocument &doc) {
   String out;
   serializeJson(doc, out);
   return text(200, out, "application/json");
+}
+
+static Response busy() { return text(503, "busy"); }
+
+static Response inLoop(std::function<Response()> fn) {
+  Response r;
+  if (!runInLoop([&] { r = fn(); })) return busy();
+  return r;
 }
 
 static Response fileResponse(const String &path, const char *type) {
@@ -91,22 +103,26 @@ static Response handleSaveConfig(const Request &req) {
   if (deserializeJson(doc, req.body.data(), req.body.size())) return text(400, "Invalid JSON");
 
   bool fixed = false;
-  float newOffset  = cfgValue(doc, "offset",        0,  15,   8, offset, fixed);
-  float newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
-  float newKi      = cfgValue(doc, "Ki",            0, 200,   3, Ki, fixed);
-  float newKd      = cfgValue(doc, "Kd",            0, 200,  40, Kd, fixed);
-  float newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
-  float newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
-  float newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
-  float newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
-  float newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
-  float newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
+  float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newBoost, newBoostS;
+  bool read = runInLoop([&] {
+    newOffset  = cfgValue(doc, "offset",        0,  15,   8, offset, fixed);
+    newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
+    newKi      = cfgValue(doc, "Ki",            0, 200,   3, Ki, fixed);
+    newKd      = cfgValue(doc, "Kd",            0, 200,  40, Kd, fixed);
+    newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
+    newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
+    newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
+    newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
+    newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
+    newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
 
-  if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
-  if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
-  if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
-  if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
-  doc["profileId"] = profileOn ? activeProfileId : "";
+    if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
+    if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
+    if (!doc.containsKey("prePressure")) doc["prePressure"] = PrePressureSetpoint;
+    if (!doc.containsKey("bloom"))       doc["bloom"]       = bloomtime;
+    doc["profileId"] = profileOn ? activeProfileId : "";
+  });
+  if (!read) return busy();
   doc.remove("profile");
 
   SD.remove("/config.json");
@@ -115,22 +131,25 @@ static Response handleSaveConfig(const Request &req) {
   serializeJson(doc, file);
   file.close();
 
-  Kp = newKp;
-  Ki = newKi;
-  Kd = newKd;
-  myPID.SetTunings(Kp, Ki, Kd);
+  bool applied = runInLoop([&] {
+    Kp = newKp;
+    Ki = newKi;
+    Kd = newKd;
+    myPID.SetTunings(Kp, Ki, Kd);
 
-  offset        = newOffset;
-  targetWeight  = newTarget;
-  weightOffset  = newWOffset;
-  setpointBoot  = newSet + offset;
-  steamSetpoint = newSteam + offset;
-  setpoint      = steamMode ? steamSetpoint : brewSetpoint();
-  shotBoostC    = newBoost;
-  shotBoostSecs = (int)newBoostS;
-  PIDonly       = doc["PIDonly"] | PIDonly;
-  bleScaleOn    = doc["bleScale"] | true;
-  weightStopOn  = doc["weightStop"] | true;
+    offset        = newOffset;
+    targetWeight  = newTarget;
+    weightOffset  = newWOffset;
+    setpointBoot  = newSet + offset;
+    steamSetpoint = newSteam + offset;
+    setpoint      = steamMode ? steamSetpoint : brewSetpoint();
+    shotBoostC    = newBoost;
+    shotBoostSecs = (int)newBoostS;
+    PIDonly       = doc["PIDonly"] | PIDonly;
+    bleScaleOn    = doc["bleScale"] | true;
+    weightStopOn  = doc["weightStop"] | true;
+  });
+  if (!applied) return busy();
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
   return text(200, fixed ? "Saved (some values reset to defaults)" : "Saved");
@@ -214,121 +233,127 @@ static Response handleAdjust(const Request &req) {
   auto next = [&](double cur) { return absSet ? (double)fval : cur + val; };
   auto nextInt = [&](int cur) { return absSet ? (int)lroundf(fval) : cur + val; };
 
-  bool recipe = var == "preinftime" || var == "bloomtime" || var == "setpoint" ||
-                var == "pressuresetpoint" || var == "targetweight" || var == "weightoffset" ||
-                var == "prepressure";
-  if (recipe) recipeChanged();
+  return inLoop([&] {
+    bool recipe = var == "preinftime" || var == "bloomtime" || var == "setpoint" ||
+                  var == "pressuresetpoint" || var == "targetweight" || var == "weightoffset" ||
+                  var == "prepressure";
+    if (recipe) recipeChanged();
 
-  if (var == "preinftime") {
-    preinftime = constrain(nextInt(preinftime), 0, 20);
-    pumppower = basePumpPowerForSetpoint(PrePressureSetpoint);
-  }
-  else if (var == "bloomtime") {
-    bloomtime = constrain(nextInt(bloomtime), 0, 20);
-  }
-  else if (var == "Pause") {
-    pump.setBrightness(0);
-  }
-  else if (var == "Resume") {
-    pump.setBrightness(pumppower);
-  }
-  else if (var == "setpoint") {
-    setpointBoot = constrain(absSet ? (double)lroundf(fval) + offset : setpointBoot + val, 10 + offset, 96 + offset);
-    setpoint = brewSetpoint();
-    steamMode = false;
-  }
-  else if (var == "steam") {
-    setpoint = steamSetpoint;
-    steamMode = true;
-  }
-  else if (var == "stopsteam") {
-    setpoint = brewSetpoint();
-    steamMode = false;
-  }
-  else if (var == "pressuresetpoint") {
-    pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);
-    pumppower = basePumpPowerForSetpoint(pressuresetpoint);
-  }
-  else if (var == "targetweight") {
-    targetWeight = constrain(next(targetWeight), 0, TARGET_WEIGHT_MAX);
-  }
-  else if (var == "weightoffset") {
-    weightOffset = constrain(next(weightOffset), 0, 20);
-  }
-  else if (var == "prepressure") {
-    PrePressureSetpoint = constrain(nextInt(PrePressureSetpoint), 1, 9);
-  }
-  else if (var == "tare") {
-    tareRequested = true;
-    loadCellTareRequested = true;
-  }
-  return text(200, "OK");
+    if (var == "preinftime") {
+      preinftime = constrain(nextInt(preinftime), 0, 20);
+      pumppower = basePumpPowerForSetpoint(PrePressureSetpoint);
+    }
+    else if (var == "bloomtime") {
+      bloomtime = constrain(nextInt(bloomtime), 0, 20);
+    }
+    else if (var == "Pause") {
+      pump.setBrightness(0);
+    }
+    else if (var == "Resume") {
+      pump.setBrightness(pumppower);
+    }
+    else if (var == "setpoint") {
+      setpointBoot = constrain(absSet ? (double)lroundf(fval) + offset : setpointBoot + val, 10 + offset, 96 + offset);
+      setpoint = brewSetpoint();
+      steamMode = false;
+    }
+    else if (var == "steam") {
+      setpoint = steamSetpoint;
+      steamMode = true;
+    }
+    else if (var == "stopsteam") {
+      setpoint = brewSetpoint();
+      steamMode = false;
+    }
+    else if (var == "pressuresetpoint") {
+      pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);
+      pumppower = basePumpPowerForSetpoint(pressuresetpoint);
+    }
+    else if (var == "targetweight") {
+      targetWeight = constrain(next(targetWeight), 0, TARGET_WEIGHT_MAX);
+    }
+    else if (var == "weightoffset") {
+      weightOffset = constrain(next(weightOffset), 0, 20);
+    }
+    else if (var == "prepressure") {
+      PrePressureSetpoint = constrain(nextInt(PrePressureSetpoint), 1, 9);
+    }
+    else if (var == "tare") {
+      tareRequested = true;
+      loadCellTareRequested = true;
+    }
+    return text(200, "OK");
+  });
 }
 
 static Response handleTemp(const Request &req) {
   crumbRequest(req.path.c_str());
-  StaticJsonDocument<128> doc;
-  doc["temp"] = input - offset;
-  doc["setpoint"] = setpoint - offset;
-  doc["pressure"] = currentPressure;
-  return json(doc);
+  return inLoop([] {
+    StaticJsonDocument<128> doc;
+    doc["temp"] = input - offset;
+    doc["setpoint"] = setpoint - offset;
+    doc["pressure"] = currentPressure;
+    return json(doc);
+  });
 }
 
 static Response handleGetValues(const Request &req) {
   crumbRequest(req.path.c_str());
-  lastPagePollAt = millis();
+  return inLoop([] {
+    lastPagePollAt = millis();
 
-  StaticJsonDocument<1024> doc;
-  doc["setpoint"] = int((steamMode ? setpoint : setpointBoot) - offset);
-  doc["steamMode"] = (bool)steamMode;
-  doc["preinftime"] = preinftime;
-  doc["bloomtime"] = bloomtime;
-  doc["pressure"] = currentPressure;
-  doc["pumppower"] = pumppower;
-  doc["pressuresetpoint"] = int(pressuresetpoint);
-  doc["actime"] = shotSeconds;
-  doc["temp"] = input - offset;
-  doc["Kp"] = Kp;
-  doc["Ki"] = Ki;
-  doc["Kd"] = Kd;
-  doc["brewTemp"] = brewTemp;
-  doc["steamSetpoint"] = steamSetpoint;
-  if (scaleConnected) {
-    doc["weight"] = scaleWeight;
-    doc["scaleOn"] = true;
-    doc["scaleBattery"] = (int)scaleBattery;
-    doc["scaleName"] = scaleDeviceName;
-  } else if (loadCellValid) {
-    doc["weight"] = loadCellWeight;
-    doc["scaleOn"] = true;
-  } else {
-    doc["weight"] = 0;
-    doc["scaleOn"] = false;
-  }
-  doc["targetweight"] = targetWeight;
-  doc["weightoffset"] = weightOffset;
-  doc["prepressure"] = PrePressureSetpoint;
-  doc["bleScale"] = (bool)bleScaleOn;
-  if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
-    doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
-  doc["weightStop"] = weightStopOn;
-  doc["profile"] = profileOn ? activeProfile.name : "";
-  doc["profileId"] = profileOn ? activeProfileId : "";
-  doc["manual"] = manualOn;
-  doc["manualBar"] = manualBar;
-  doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
-  doc["running"] = shotPumpRunning();
-  doc["pressureTarget"] = shotPressureTarget();
-  const prof::Profile *shown = replayMode() == REPLAY_PROFILE ? &replayProfile() : profileOn ? &activeProfile : nullptr;
-  if (shown) {
-    doc["profileTarget"] = shotTarget();
-    doc["phases"] = shown->nPhases;
-    int ph = acDetected ? profileRunner.phase() : -1;
-    doc["phase"] = ph;
-    if (ph >= 0 && ph < shown->nPhases) doc["phaseName"] = shown->phases[ph].name;
-  }
-  if (replayArmed()) doc["replay"] = replayLabel();
-  return json(doc);
+    StaticJsonDocument<1024> doc;
+    doc["setpoint"] = int((steamMode ? setpoint : setpointBoot) - offset);
+    doc["steamMode"] = (bool)steamMode;
+    doc["preinftime"] = preinftime;
+    doc["bloomtime"] = bloomtime;
+    doc["pressure"] = currentPressure;
+    doc["pumppower"] = pumppower;
+    doc["pressuresetpoint"] = int(pressuresetpoint);
+    doc["actime"] = shotSeconds;
+    doc["temp"] = input - offset;
+    doc["Kp"] = Kp;
+    doc["Ki"] = Ki;
+    doc["Kd"] = Kd;
+    doc["brewTemp"] = brewTemp;
+    doc["steamSetpoint"] = steamSetpoint;
+    if (scaleConnected) {
+      doc["weight"] = scaleWeight;
+      doc["scaleOn"] = true;
+      doc["scaleBattery"] = (int)scaleBattery;
+      doc["scaleName"] = scaleDeviceName;
+    } else if (loadCellValid) {
+      doc["weight"] = loadCellWeight;
+      doc["scaleOn"] = true;
+    } else {
+      doc["weight"] = 0;
+      doc["scaleOn"] = false;
+    }
+    doc["targetweight"] = targetWeight;
+    doc["weightoffset"] = weightOffset;
+    doc["prepressure"] = PrePressureSetpoint;
+    doc["bleScale"] = (bool)bleScaleOn;
+    if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
+      doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
+    doc["weightStop"] = weightStopOn;
+    doc["profile"] = profileOn ? activeProfile.name : "";
+    doc["profileId"] = profileOn ? activeProfileId : "";
+    doc["manual"] = manualOn;
+    doc["manualBar"] = manualBar;
+    doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
+    doc["running"] = shotPumpRunning();
+    doc["pressureTarget"] = shotPressureTarget();
+    const prof::Profile *shown = replayMode() == REPLAY_PROFILE ? &replayProfile() : profileOn ? &activeProfile : nullptr;
+    if (shown) {
+      doc["profileTarget"] = shotTarget();
+      doc["phases"] = shown->nPhases;
+      int ph = acDetected ? profileRunner.phase() : -1;
+      doc["phase"] = ph;
+      if (ph >= 0 && ph < shown->nPhases) doc["phaseName"] = shown->phases[ph].name;
+    }
+    if (replayArmed()) doc["replay"] = replayLabel();
+    return json(doc);
+  });
 }
 
 static Response handleCorsPreflight(const Request &) {
@@ -342,8 +367,10 @@ static Response handleProfiles(const Request &req) {
   crumbRequest(req.path.c_str());
   String list;
   profstore::list(list);
+  char active[sizeof(activeProfileId)];
+  if (!runInLoop([&] { strlcpy(active, profileOn ? activeProfileId : "", sizeof(active)); })) return busy();
   String out = "{\"active\":\"";
-  out += profileOn ? activeProfileId : "";
+  out += active;
   out += "\",\"profiles\":";
   out += list;
   out += "}";
@@ -360,7 +387,14 @@ static Response handleProfile(const Request &req) {
 }
 
 static Response handleSaveProfile(const Request &req) {
-  if (acDetected) return text(409, "A shot is running");
+  bool shot;
+  char active[sizeof(activeProfileId)];
+  if (!runInLoop([&] {
+        shot = acDetected;
+        strlcpy(active, profileOn ? activeProfileId : "", sizeof(active));
+      }))
+    return busy();
+  if (shot) return text(409, "A shot is running");
   if (req.body.size() > 16000) return text(413, "Too large");
   DynamicJsonDocument doc(profstore::DOC_SIZE);
   if (!doc.capacity()) return text(500, "Out of memory");
@@ -372,68 +406,98 @@ static Response handleSaveProfile(const Request &req) {
   if (err.length()) return text(400, err);
   const char *id = o["id"];
   Log.printf("[profile] %s saved\n", id);
-  if (profileOn && !strcmp(id, activeProfileId)) selectProfile(id);
-  return text(200, "OK");
+  if (strcmp(id, active)) return text(200, "OK");
+  std::unique_ptr<prof::Profile> p(new prof::Profile);
+  String loadErr = profstore::load(id, *p);
+  return inLoop([&] {
+    if (!profileOn || strcmp(id, activeProfileId)) return text(200, "OK");
+    if (loadErr.length()) Log.printf("[profile] %s not loaded: %s\n", id, loadErr.c_str());
+    else if (acDetected) Log.printf("[profile] %s saved during a shot, reload it to use the changes\n", id);
+    else useProfile(id, *p);
+    return text(200, "OK");
+  });
 }
 
 static Response handleDeleteProfile(const Request &req) {
-  if (acDetected) return text(409, "A shot is running");
+  bool shot;
+  if (!runInLoop([&] { shot = acDetected; })) return busy();
+  if (shot) return text(409, "A shot is running");
   std::string id = req.arg("id");
   if (!profstore::validId(id.c_str())) return text(400, "Invalid id");
   if (!profstore::remove(id.c_str())) return text(404, "Profile not found");
   Log.printf("[profile] %s deleted\n", id.c_str());
-  if (profileOn && id == activeProfileId) {
-    selectProfile("");
-    recipeChanged();
-  }
-  return text(200, "OK");
+  return inLoop([&] {
+    if (profileOn && id == activeProfileId) {
+      selectProfile("");
+      recipeChanged();
+    }
+    return text(200, "OK");
+  });
 }
 
 static Response handleSelectProfile(const Request &req) {
   crumbRequest(req.path.c_str());
-  if (acDetected) return text(409, "A shot is running");
-  String err = selectProfile(argStr(req, "id"));
-  if (err.length()) return text(400, err);
-  recipeChanged();
-  return text(200, "OK");
+  String id = argStr(req, "id");
+  std::unique_ptr<prof::Profile> p;
+  String loadErr;
+  if (id.length()) {
+    p.reset(new prof::Profile);
+    loadErr = profstore::load(id.c_str(), *p);
+  }
+  return inLoop([&] {
+    if (acDetected) return text(409, "A shot is running");
+    if (loadErr.length()) {
+      Log.printf("[profile] %s not loaded: %s\n", id.c_str(), loadErr.c_str());
+      return text(400, loadErr);
+    }
+    if (p) useProfile(id.c_str(), *p);
+    else selectProfile("");
+    recipeChanged();
+    return text(200, "OK");
+  });
 }
 
 static Response handleManual(const Request &req) {
   crumbRequest(req.path.c_str());
-  if (req.hasArg("bar")) {
-    float b = atof(req.arg("bar").c_str());
-    if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
-  }
-  if (req.hasArg("on")) manualRequest(req.arg("on") == "1");
-  char out[48];
-  snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
-  return text(200, out, "application/json");
+  return inLoop([&] {
+    if (req.hasArg("bar")) {
+      float b = atof(req.arg("bar").c_str());
+      if (!isnan(b)) manualBar = constrain(b, 0.0f, MANUAL_MAX_BAR);
+    }
+    if (req.hasArg("on")) manualRequest(req.arg("on") == "1");
+    char out[48];
+    snprintf(out, sizeof(out), "{\"on\":%s,\"bar\":%.2f}", manualOn ? "true" : "false", manualBar);
+    return text(200, out, "application/json");
+  });
 }
 
 static Response handleReplay(const Request &req) {
   crumbRequest(req.path.c_str());
-  if (acDetected) return text(409, "A shot is running");
-  if (req.method == comm::GET) {
-    if (req.arg("cancel") == "1") replayCancel();
+  String body = req.method == comm::GET ? String() : String(req.body.c_str());
+  return inLoop([&] {
+    if (acDetected) return text(409, "A shot is running");
+    if (req.method == comm::GET) {
+      if (req.arg("cancel") == "1") replayCancel();
+      return text(200, "OK");
+    }
+    String err = replayArm(body);
+    if (err.length()) {
+      Log.printf("[replay] rejected: %s\n", err.c_str());
+      return text(400, err);
+    }
     return text(200, "OK");
-  }
-  String err = replayArm(String(req.body.c_str()));
-  if (err.length()) {
-    Log.printf("[replay] rejected: %s\n", err.c_str());
-    return text(400, err);
-  }
-  return text(200, "OK");
+  });
 }
 
 static Response handleScaleSearch(const Request &req) {
   crumbRequest(req.path.c_str());
-  scaleSearchRequested = true;
+  if (!runInLoop([] { scaleSearchRequested = true; })) return busy();
   return text(200, "ok");
 }
 
 static Response handlePressure(const Request &req) {
   crumbRequest(req.path.c_str());
-  return text(200, String(currentPressure, 2));
+  return inLoop([] { return text(200, String(currentPressure, 2)); });
 }
 
 static Response handleLogData(const Request &req) {
@@ -455,19 +519,23 @@ static Response handleLogData(const Request &req) {
 }
 
 static Response handleLogStatus(const Request &req) {
-  dbgStatusOn = req.arg("on") == "1";
-  Log.printf("[log] status line %s\n", dbgStatusOn ? "on" : "off");
-  return text(200, dbgStatusOn ? "1" : "0");
+  bool on = req.arg("on") == "1";
+  if (!runInLoop([&] { dbgStatusOn = on; })) return busy();
+  Log.printf("[log] status line %s\n", on ? "on" : "off");
+  return text(200, on ? "1" : "0");
 }
 
 static Response handleSteamTest(const Request &req) {
-  if (req.hasArg("p")) {
-    bool pulses = req.hasArg("on") && req.hasArg("every") && req.hasArg("n");
-    steamTestCommand(atol(req.arg("p").c_str()), pulses, atol(req.arg("on").c_str()),
-                     atol(req.arg("every").c_str()), atol(req.arg("n").c_str()));
-  }
   char out[48];
-  snprintf(out, sizeof(out), "{\"p\":%d,\"steam\":%s}", steamTestPowerNow(), inSteamMode() ? "true" : "false");
+  bool ran = runInLoop([&] {
+    if (req.hasArg("p")) {
+      bool pulses = req.hasArg("on") && req.hasArg("every") && req.hasArg("n");
+      steamTestCommand(atol(req.arg("p").c_str()), pulses, atol(req.arg("on").c_str()),
+                       atol(req.arg("every").c_str()), atol(req.arg("n").c_str()));
+    }
+    snprintf(out, sizeof(out), "{\"p\":%d,\"steam\":%s}", steamTestPowerNow(), inSteamMode() ? "true" : "false");
+  });
+  if (!ran) return busy();
   Response r = text(200, out, "application/json");
   r.headers.push_back({"Access-Control-Allow-Origin", "*"});
   return r;
@@ -475,27 +543,37 @@ static Response handleSteamTest(const Request &req) {
 
 static Response handleSetTime(const Request &req) {
   uint32_t epoch = strtoul(req.arg("epoch").c_str(), nullptr, 10);
-  if (epoch > 1700000000) ShotRecorder::setClock(epoch);
-  return text(200, ShotRecorder::clockValid() ? "1" : "0");
+  return inLoop([&] {
+    if (epoch > 1700000000) ShotRecorder::setClock(epoch);
+    return text(200, ShotRecorder::clockValid() ? "1" : "0");
+  });
 }
 
 #if SHOT_TEST
 static Response handleShotTest(const Request &) {
-  ShotRecipe r{93, 9, 8, 3, 0, 36, 4};
-  r.replayOf = NOT_A_REPLAY;
-  shotRec.start(r, nullptr, nullptr);
-  for (uint32_t t = 0; t <= 30000; t += 250) {
-    float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
-    float p = t < 8000 ? 3.0f : 9.0f;
-    shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0,
-                   t < 8000 ? 3.0f : 9.0f);
-    if (t == 27000) shotRec.pumpStopped(t);
-  }
-  shotRec.finish(30000);
-  shotRec.saveIfPending();
-  return text(200, "ok");
+  return inLoop([] {
+    ShotRecipe r{93, 9, 8, 3, 0, 36, 4};
+    r.replayOf = NOT_A_REPLAY;
+    shotRec.start(r, nullptr, nullptr);
+    for (uint32_t t = 0; t <= 30000; t += 250) {
+      float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
+      float p = t < 8000 ? 3.0f : 9.0f;
+      shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0,
+                     t < 8000 ? 3.0f : 9.0f);
+      if (t == 27000) shotRec.pumpStopped(t);
+    }
+    shotRec.finish(30000);
+    shotRec.saveIfPending();
+    return text(200, "ok");
+  });
 }
 #endif
+
+static Response handleSelftestStall(const Request &req) {
+  uint32_t ms = constrain(atol(req.arg("ms").c_str()), 0L, 8000L);
+  testStallMs = ms;
+  return text(200, String(ms));
+}
 
 enum : uint8_t { M_GET = 1, M_POST = 2, M_OPTIONS = 4, M_ANY = 7 };
 
@@ -532,6 +610,7 @@ static const RouteEntry ROUTES[] = {
   {"/logStatus",       M_GET,     false, handleLogStatus},
   {"/steamtest",       M_GET,     false, handleSteamTest},
   {"/setTime",         M_GET,     false, handleSetTime},
+  {"/selftest/stall",  M_GET,     false, handleSelftestStall},
 #if SHOT_TEST
   {"/shotTest",        M_GET,     false, handleShotTest},
 #endif

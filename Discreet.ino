@@ -5,6 +5,7 @@
 #include "src/Diagnostics.h"
 #include "src/Heater.h"
 #include "src/LoadCell.h"
+#include "src/LoopBridge.h"
 #include "src/Pins.h"
 #include "src/Profiles.h"
 #include "src/Pump.h"
@@ -67,6 +68,8 @@ void loop() {
   crumb("ota"); ArduinoOTA.handle();
   crumb("http"); server.handleClient();
   crumb("pressure"); GetPressure();
+  crumb("queued"); loopRunQueued();
+  crumb("stall"); stallIfTestAsked();
   crumb("pid"); runPID();
   crumb("steam"); steam();
   crumb("steamtest"); steamTest();

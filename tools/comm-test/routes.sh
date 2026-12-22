@@ -16,9 +16,10 @@ routes=(/getValues /getConfig /profiles /getCurrentTheme /listFiles /logData /sh
 
 snapshot() {
   for r in "${routes[@]}"; do
-    status=$(curl -s --max-time 10 -D "$tmp/h" -o "$tmp/b" -w '%{http_code}' "http://$ip$r" || echo "000")
-    type=$(grep -i '^content-type:' "$tmp/h" | head -1 | cut -d: -f2- | tr -d ' \r' || true)
-    extra=$(grep -ioE '^(access-control-[a-z-]+|cache-control|x-log-[a-z]+):' "$tmp/h" | tr -d ':' | tr 'A-Z' 'a-z' | sort | paste -sd, - || true)
+    rm -f "$tmp/h" "$tmp/b"
+    status=$(curl -s --max-time 10 -D "$tmp/h" -o "$tmp/b" -w '%{http_code}' "http://$ip$r" || true)
+    type=$(grep -is '^content-type:' "$tmp/h" | head -1 | cut -d: -f2- | tr -d ' \r' || true)
+    extra=$(grep -isoE '^(access-control-[a-z-]+|cache-control|x-log-[a-z]+):' "$tmp/h" | tr -d ':' | tr 'A-Z' 'a-z' | sort | paste -sd, - || true)
     echo "$r status=$status type=$type headers=${extra:-none}"
     if [[ $type == application/json* ]]; then
       python3 - "$tmp/b" <<'EOF'

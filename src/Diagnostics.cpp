@@ -34,6 +34,16 @@ void crumb(const char *where) {
   crumbMagic = CRUMB_MAGIC;
 }
 
+volatile uint32_t testStallMs = 0;
+
+void stallIfTestAsked() {
+  uint32_t ms = testStallMs;
+  if (!ms) return;
+  testStallMs = 0;
+  Log.printf("[selftest] loop() stalls for %lu ms\n", (unsigned long)ms);
+  delay(ms);
+}
+
 void crumbRequest(const char *uri) { strlcpy(crumbUri, uri, sizeof(crumbUri)); }
 
 void logCrumbsAfterReset(esp_reset_reason_t r) {

@@ -37,12 +37,16 @@ String selectProfile(const String &id) {
     Log.printf("[profile] %s not loaded: %s\n", id.c_str(), err.c_str());
     return err;
   }
+  useProfile(id.c_str(), p);
+  return "";
+}
+
+void useProfile(const char *id, const prof::Profile &p) {
   activeProfile = p;
-  strlcpy(activeProfileId, id.c_str(), sizeof(activeProfileId));
+  strlcpy(activeProfileId, id, sizeof(activeProfileId));
   profileOn = true;
   Log.printf("[profile] '%s' (%s): %d phases, target %s\n", activeProfile.name, activeProfileId, activeProfile.nPhases,
              isnan(activeProfile.targetWeight) ? "from the brew screen" : String(activeProfile.targetWeight, 1).c_str());
-  return "";
 }
 
 void profilesBegin() {

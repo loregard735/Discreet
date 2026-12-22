@@ -12,6 +12,9 @@ void debugStatus();
 const char *resetReasonText(esp_reset_reason_t r);
 void rebootIfLoopStallsSoHeaterCannotStayOn();
 
+extern volatile uint32_t testStallMs;
+void stallIfTestAsked();
+
 void crumb(const char *where);
 void crumbRequest(const char *uri);
 void logCrumbsAfterReset(esp_reset_reason_t r);

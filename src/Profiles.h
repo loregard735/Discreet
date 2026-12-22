@@ -22,6 +22,7 @@ void manualRequest(bool on);
 void manualLoop();
 
 String selectProfile(const String &id);
+void useProfile(const char *id, const prof::Profile &p);
 
 void profilesBegin();
 
