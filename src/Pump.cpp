@@ -27,9 +27,10 @@ static const unsigned long SHOT_PRESSURE_SETTLE_MS = 500;
 static unsigned long DimlastUpdate = 0;
 static unsigned long LastPressCall = 0;
 
-DimmableLight pump(thyristorPin);
+PumpDimmer pump(thyristorPin);
 
 void GetPressure(){
+  if (otaActive && pump.getBrightness()) pump.setBrightness(0);
 
   if (acDetected && millis() - acDetectedTime < SHOT_PRESSURE_SETTLE_MS) {
     currentPressure = 0;

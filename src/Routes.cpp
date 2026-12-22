@@ -154,6 +154,7 @@ static Response handleSaveConfig(const Request &req) {
     PIDonly       = doc["PIDonly"] | PIDonly;
     bleScaleOn    = doc["bleScale"] | true;
     weightStopOn  = doc["weightStop"] | true;
+    recipeChanged();
   });
   if (!applied) return busy();
 
@@ -579,11 +580,13 @@ static Response handleShotTest(const Request &) {
 }
 #endif
 
+#if SELFTEST_STALL
 static Response handleSelftestStall(const Request &req) {
   uint32_t ms = constrain(atol(req.arg("ms").c_str()), 0L, 8000L);
   testStallMs = ms;
   return text(200, String(ms));
 }
+#endif
 
 enum : uint8_t { M_GET = 1, M_POST = 2, M_OPTIONS = 4, M_ANY = 7 };
 
@@ -620,7 +623,9 @@ static const RouteEntry ROUTES[] = {
   {"/logStatus",       M_GET,     false, handleLogStatus},
   {"/steamtest",       M_GET,     false, handleSteamTest},
   {"/setTime",         M_GET,     false, handleSetTime},
+#if SELFTEST_STALL
   {"/selftest/stall",  M_GET,     false, handleSelftestStall},
+#endif
 #if SHOT_TEST
   {"/shotTest",        M_GET,     false, handleShotTest},
 #endif

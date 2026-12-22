@@ -1,9 +1,8 @@
-#include <ArduinoOTA.h>
-
 #include "src/BleScale.h"
 #include "src/ConfigFile.h"
 #include "src/Diagnostics.h"
 #include "src/Heater.h"
+#include "src/HttpTask.h"
 #include "src/LoadCell.h"
 #include "src/LoopBridge.h"
 #include "src/Pins.h"
@@ -37,8 +36,6 @@ void setup() {
   otaBegin();
 
   setupServerRoutes();
-  server.begin();
-  Log.println("HTTP server started.");
 
   //Dimmer Setup
   pinMode(SSR_PIN, OUTPUT);
@@ -60,22 +57,22 @@ void setup() {
 
   delay(2000); //delay before anything starts happening.
 
+  httpTaskBegin();
   rebootIfLoopStallsSoHeaterCannotStayOn();
 }
 
 void loop() {
-  crumb("wifi"); wifiKeepAlive();
   crumb("shotsave"); if (!acDetected) shotRec.submitIfPending();
   crumb("recipe"); saveRecipeIfChanged();
-  crumb("ota"); ArduinoOTA.handle();
-  crumb("http"); server.handleClient();
   crumb("pressure"); GetPressure();
   crumb("queued"); loopRunQueued();
+#if SELFTEST_STALL
   crumb("stall"); stallIfTestAsked();
+#endif
   crumb("pid"); runPID();
   crumb("steam"); steam();
   crumb("steamtest"); steamTest();
-  crumb("dbg"); debugStatus();
+  crumb("dbg"); debugStatus(); logStackHeadroom();
   crumb("manual"); manualLoop();
   crumb("shot"); shotLoop();
   crumb("end");

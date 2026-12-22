@@ -32,3 +32,7 @@
 #ifndef SHOT_TEST
 #define SHOT_TEST 0
 #endif
+
+#ifndef SELFTEST_STALL
+#define SELFTEST_STALL 0
+#endif

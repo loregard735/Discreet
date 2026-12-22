@@ -6,6 +6,7 @@
 
 #include "Beacon.h"
 #include "Buzzer.h"
+#include "HttpTask.h"
 #include "MdnsAnnounce.h"
 #include "Pins.h"
 #include "Routes.h"
@@ -67,8 +68,6 @@ static bool nobodyConnected() {
   return !acDetected && millis() - lastPagePollAt >= PAGE_GONE_MS;
 }
 
-// startWiFi() tries once, at boot. If that fails (router slow to come up after a
-// power cut) or the link drops later, keep retrying from loop() without blocking it.
 void wifiKeepAlive() {
   static unsigned long lastTry = 0;
   static unsigned long lastAnnounce = 0;
@@ -107,12 +106,14 @@ void wifiKeepAlive() {
 void otaBegin() {
   ArduinoOTA.setHostname("Discreet"); // Set a unique hostname
   ArduinoOTA.setPassword("discreet"); // Optional: Set a password for security
-  // loop() is blocked while the image arrives, so runPID() cannot switch the SSR off.
   ArduinoOTA.onStart([]() {
-    disableLoopWDT();
+    otaActive = true;
     digitalWrite(SSR_PIN, LOW);
-    Log.println("[ota] update started, heater off");
+    Log.println("[ota] update started, heater and pump held off");
   });
-  ArduinoOTA.onError([](ota_error_t) { enableLoopWDT(); });
+  ArduinoOTA.onError([](ota_error_t e) {
+    otaActive = false;
+    Log.printf("[ota] update failed (error %u), heater and pump released\n", (unsigned)e);
+  });
   ArduinoOTA.begin(); // Start OTA service
 }

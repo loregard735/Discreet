@@ -7,10 +7,12 @@
 #include "BleScale.h"
 #include "BuildOptions.h"
 #include "Heater.h"
+#include "HttpTask.h"
 #include "LoadCell.h"
 #include "Profiles.h"
 #include "Pump.h"
 #include "Shot.h"
+#include "Storage.h"
 
 WebLog Log;
 uint32_t logBootId = 0;
@@ -34,6 +36,7 @@ void crumb(const char *where) {
   crumbMagic = CRUMB_MAGIC;
 }
 
+#if SELFTEST_STALL
 volatile uint32_t testStallMs = 0;
 
 void stallIfTestAsked() {
@@ -43,6 +46,7 @@ void stallIfTestAsked() {
   Log.printf("[selftest] loop() stalls for %lu ms\n", (unsigned long)ms);
   delay(ms);
 }
+#endif
 
 void crumbRequest(const char *uri) { strlcpy(crumbUri, uri, sizeof(crumbUri)); }
 
@@ -81,6 +85,21 @@ void debugStatus() {
                 weightSource == WEIGHT_LOAD_CELL ? loadCellWeight : scaleWeight, (int)weightSource);
   if (profileOn && !manualOn && acDetected) Log.printf(" | phase %d flow %.2f", profileRunner.phase() + 1, profileFlow.value());
   Log.printf(" | heap %u largest %u\n", ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+static const unsigned long STACK_LOG_MS = 60000;
+
+extern TaskHandle_t loopTaskHandle;
+
+static unsigned stackLeft(TaskHandle_t t) { return t ? (unsigned)uxTaskGetStackHighWaterMark(t) : 0; }
+
+void logStackHeadroom() {
+  static unsigned long last = 0;
+  unsigned long now = millis();
+  if (now - last < STACK_LOG_MS) return;
+  last = now;
+  Log.printf("[stack] bytes never used: loop %u http %u storage %u\n", stackLeft(loopTaskHandle),
+             stackLeft(httpTaskHandle()), stackLeft(storageTaskHandle()));
 }
 
 const char *resetReasonText(esp_reset_reason_t r) {

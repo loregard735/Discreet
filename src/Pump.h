@@ -2,12 +2,20 @@
 
 #include <dimmable_light.h>
 
+#include "HttpTask.h"
+
+class PumpDimmer : public DimmableLight {
+ public:
+  explicit PumpDimmer(int pin) : DimmableLight(pin) {}
+  void setBrightness(uint8_t bri) { DimmableLight::setBrightness(otaActive ? 0 : bri); }
+};
+
 extern int PressureTarget;
 extern int pumppower;
 extern double currentPressure;
 extern int pressureRaw;
 extern int pressureRawAvg;
-extern DimmableLight pump;
+extern PumpDimmer pump;
 
 int basePumpPowerForSetpoint(double Pumpsetpoint);
 void SetPump();

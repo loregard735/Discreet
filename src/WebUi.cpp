@@ -1,7 +1,6 @@
 #include "WebUi.h"
 
 #include <SD.h>
-#include <lwip/sockets.h>
 #include <esp_partition.h>
 
 #include "Diagnostics.h"
@@ -11,40 +10,6 @@
 #include "WebLog.h"
 
 WebServer server(80);
-
-// WebServer::streamFile can hold loop() for 10 s per stalled write (the core retries a
-// full socket ten times, 1 s each).
-static const uint32_t FILE_SEND_BUDGET_MS = 3000;
-
-static void streamFileWithin(File &file, const String &contentType) {
-  server.setContentLength(file.size());
-  server.send(200, contentType, "");
-  WiFiClient client = server.client();
-  int fd = client.fd();
-  uint8_t buf[1436];
-  uint32_t start = millis();
-  size_t left = file.size();
-  while (left && fd >= 0) {
-    int n = file.read(buf, min(left, sizeof(buf)));
-    if (n <= 0) break;
-    int sent = 0;
-    while (sent < n) {
-      if (millis() - start > FILE_SEND_BUDGET_MS) {
-        Log.printf("[http] %s: client too slow, dropped after %lu ms (%u bytes left)\n", server.uri().c_str(),
-                   (unsigned long)(millis() - start), (unsigned)(left - sent));
-        client.stop();
-        return;
-      }
-      int r = ::send(fd, buf + sent, n - sent, MSG_DONTWAIT);
-      if (r > 0) { sent += r; continue; }
-      if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { client.stop(); return; }
-      delay(2);
-    }
-    left -= n;
-  }
-  uint32_t took = millis() - start;
-  if (took > 500) Log.printf("[http] %s: %u bytes took %lu ms\n", server.uri().c_str(), (unsigned)file.size(), (unsigned long)took);
-}
 
 static void handleUpload() {
   static File uploadFile;
@@ -75,15 +40,13 @@ static void sendResponse(const comm::Response &r) {
     server.send(r.status, r.type.empty() ? nullptr : r.type.c_str(), String(r.body.c_str(), r.body.size()));
     return;
   }
-  crumb("http:sd open");
   SdLock lock;
   File file = SD.open(r.file.c_str());
-  crumb("http:sd stream");
   if (!file || file.isDirectory()) {
     server.send(404, "text/plain", "File Not Found");
     return;
   }
-  streamFileWithin(file, r.type.c_str());
+  server.streamFile(file, r.type.c_str());
   file.close();
 }
 

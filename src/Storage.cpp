@@ -43,6 +43,8 @@ void storageBegin() {
   xTaskCreatePinnedToCore(runJobs, "storage", STACK_BYTES, nullptr, PRIORITY, &storageTask, CORE);
 }
 
+TaskHandle_t storageTaskHandle() { return storageTask; }
+
 bool storageSubmit(std::function<void()> job) {
   if (!storageTask) return false;
   auto *p = new std::function<void()>(std::move(job));

@@ -2,7 +2,9 @@
 
 #include <Arduino.h>
 
+#include "HttpTask.h"
 #include "Pins.h"
+#include "Pump.h"
 #include "Shot.h"
 #include "Steam.h"
 #include "WebLog.h"
@@ -134,7 +136,27 @@ static void driveSSR() {
   digitalWrite(SSR_PIN, (now - ssrWindowStart) < output * SSR_WINDOW / 255.0 ? HIGH : LOW);
 }
 
+static const unsigned long OTA_LOG_MS = 1000;
+
+static void holdHeaterOffForOta() {
+  digitalWrite(SSR_PIN, LOW);
+  unsigned long now = millis();
+  if (now - lastPIDTime >= PID_INTERVAL) {
+    lastPIDTime = now;
+    input = readThermoCelsius();
+  }
+  static unsigned long lastLog = 0;
+  if (now - lastLog >= OTA_LOG_MS) {
+    lastLog = now;
+    Log.printf("[ota] heater %s pump %d\n", digitalRead(SSR_PIN) ? "on" : "off", pump.getBrightness());
+  }
+}
+
 void runPID() {
+  if (otaActive) {
+    holdHeaterOffForOta();
+    return;
+  }
 
   unsigned long PIDnow = millis();
 
