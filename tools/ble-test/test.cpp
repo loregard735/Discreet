@@ -1,0 +1,311 @@
+#include "BleProtocol.h"
+#include "Request.h"
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace bleproto;
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static std::vector<uint8_t> frame(uint16_t id, uint16_t idx, bool last, const std::string &p) {
+  uint8_t h[4];
+  writeHeader(h, FrameHeader{id, idx, last});
+  std::vector<uint8_t> v(h, h + 4);
+  v.insert(v.end(), p.begin(), p.end());
+  return v;
+}
+static Reassembler::Result add(Reassembler &r, const std::vector<uint8_t> &f, uint32_t t = 0) {
+  return r.add(f.data(), f.size(), t);
+}
+
+struct Out { std::vector<std::vector<uint8_t>> frames; bool err = false; };
+static void drain(Chunker &c, Out &o) {
+  uint8_t buf[512];
+  while (c.ready()) {
+    size_t n = c.next(buf, sizeof buf);
+    if (!n) break;
+    o.frames.emplace_back(buf, buf + n);
+  }
+  if (c.error()) o.err = true;
+}
+
+static int16_t i16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+int main() {
+  {
+    uint8_t h[4];
+    writeHeader(h, FrameHeader{0xABCD, 0x1234, true});
+    CHECK(h[0] == 0xCD && h[1] == 0xAB && h[2] == 0x34 && h[3] == (0x12 | 0x80));
+    FrameHeader f{};
+    CHECK(readHeader(h, 4, f));
+    CHECK(f.id == 0xABCD && f.index == 0x1234 && f.last);
+    writeHeader(h, FrameHeader{1, 0, false});
+    CHECK(readHeader(h, 4, f) && !f.last && f.index == 0);
+    CHECK(!readHeader(h, 3, f));
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(7, 0, true, "GET /status?a=b\n")) == Reassembler::DONE);
+    CHECK(r.id() == 7);
+    comm::Request q;
+    CHECK(comm::parseRequest(r.text().data(), r.text().size(), q));
+    CHECK(q.path == "/status" && q.arg("a") == "b");
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(9, 0, false, "POST /profile\n{\"na")) == Reassembler::MORE);
+    CHECK(add(r, frame(9, 1, false, "me\":\"Pr\xc3")) == Reassembler::MORE);
+    CHECK(add(r, frame(9, 2, true, "\xa9\"}")) == Reassembler::DONE);
+    comm::Request q;
+    CHECK(comm::parseRequest(r.text().data(), r.text().size(), q));
+    CHECK(q.method == comm::POST && q.body == "{\"name\":\"Pr\xc3\xa9\"}");
+    CHECK(add(r, frame(10, 0, true, "GET /x\n")) == Reassembler::DONE);
+    CHECK(r.text() == "GET /x\n" && r.id() == 10 && !r.failed());
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(3, 0, false, "GET /a")) == Reassembler::MORE);
+    CHECK(add(r, frame(3, 2, true, "x")) == Reassembler::ERROR);
+    CHECK(r.failed() && r.failedId() == 3);
+    CHECK(add(r, frame(3, 1, true, "x")) == Reassembler::ERROR);
+    CHECK(add(r, frame(4, 1, false, "x")) == Reassembler::ERROR);
+    CHECK(r.failed() && r.failedId() == 4);
+    CHECK(add(r, frame(5, 0, true, "GET /ok\n")) == Reassembler::DONE);
+    CHECK(!r.failed());
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(1, 0, false, "GET /old")) == Reassembler::MORE);
+    CHECK(add(r, frame(2, 0, false, "GET /new")) == Reassembler::MORE);
+    CHECK(r.failed() && r.failedId() == 1);
+    CHECK(add(r, frame(2, 1, true, "\n")) == Reassembler::DONE);
+    CHECK(r.text() == "GET /new\n" && !r.failed());
+    CHECK(add(r, frame(8, 0, false, "GET /old")) == Reassembler::MORE);
+    CHECK(add(r, frame(9, 1, true, "x")) == Reassembler::ERROR);
+    CHECK(r.failedId() == 8);
+    CHECK(add(r, frame(8, 1, true, "\n")) == Reassembler::ERROR);
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(1, 0, false, "GET /a"), 1000) == Reassembler::MORE);
+    CHECK(add(r, frame(1, 1, false, "b"), 5999) == Reassembler::MORE);
+    CHECK(!r.poll(10998));
+    CHECK(r.poll(10999) && r.failed() && r.failedId() == 1);
+    CHECK(!r.poll(20000));
+    CHECK(add(r, frame(1, 2, true, "c"), 11000) == Reassembler::ERROR);
+    CHECK(add(r, frame(1, 0, false, "GET /a"), 20000) == Reassembler::MORE);
+    CHECK(add(r, frame(1, 1, true, "b"), 25001) == Reassembler::ERROR);
+    CHECK(r.failedId() == 1);
+    CHECK(add(r, frame(2, 0, false, "x"), 0xFFFFFFF0u) == Reassembler::MORE);
+    CHECK(add(r, frame(2, 1, true, "y"), 0x10u) == Reassembler::DONE);
+  }
+  {
+    Reassembler r;
+    std::string big(240, 'a');
+    Reassembler::Result res = Reassembler::MORE;
+    unsigned i = 0;
+    for (; i < 204; i++) res = add(r, frame(1, (uint16_t)i, false, big));
+    CHECK(res == Reassembler::MORE);
+    CHECK(r.text().size() == 204 * 240);
+    CHECK(add(r, frame(1, 204, false, std::string(49152 - 204 * 240, 'b'))) == Reassembler::MORE);
+    CHECK(r.text().size() == 49152);
+    CHECK(add(r, frame(1, 205, true, "c")) == Reassembler::ERROR);
+    CHECK(r.failedId() == 1 && r.text().size() <= 49152);
+  }
+  {
+    std::string body(1000, 'x');
+    std::string head = responseHead(200, "application/json");
+    CHECK(head == "200 application/json\n");
+    std::string all = head + body;
+    Chunker c(5, 240);
+    Out o;
+    c.feed(all.data(), all.size());
+    drain(c, o);
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(!o.err);
+    CHECK(o.frames.size() == 5);
+    size_t total = 0;
+    for (size_t i = 0; i < o.frames.size(); i++) {
+      FrameHeader h{};
+      CHECK(readHeader(o.frames[i].data(), o.frames[i].size(), h));
+      CHECK(h.id == 5 && h.index == i && h.last == (i + 1 == o.frames.size()));
+      if (i + 1 < o.frames.size()) CHECK(o.frames[i].size() == 244);
+      total += o.frames[i].size() - 4;
+    }
+    CHECK(total == all.size());
+    Reassembler r;
+    Reassembler::Result res = Reassembler::MORE;
+    for (auto &f : o.frames) res = add(r, f);
+    CHECK(res == Reassembler::DONE && r.text() == all);
+  }
+  {
+    Chunker c(6, 4);
+    Out o;
+    c.feed("abcdefgh", 8);
+    drain(c, o);
+    CHECK(o.frames.size() == 1);
+    c.feed("ij", 2);
+    drain(c, o);
+    CHECK(o.frames.size() == 2);
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(o.frames.size() == 3);
+    FrameHeader h{};
+    readHeader(o.frames[1].data(), 4, h);
+    CHECK(!h.last);
+    readHeader(o.frames[2].data(), 4, h);
+    CHECK(h.last && h.index == 2 && o.frames[2].size() == 6);
+  }
+  {
+    Chunker c(6, 4);
+    Out o;
+    c.feed("abcdefgh", 8);
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(o.frames.size() == 2);
+    FrameHeader h{};
+    readHeader(o.frames[1].data(), 8, h);
+    CHECK(h.last && o.frames[1].size() == 8);
+  }
+  {
+    Chunker c(6, 4);
+    Out o;
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(o.frames.size() == 1 && o.frames[0].size() == 4);
+    FrameHeader h{};
+    readHeader(o.frames[0].data(), 4, h);
+    CHECK(h.last && h.index == 0);
+  }
+  {
+    Chunker c(1, 1);
+    Out o;
+    std::string s(32768, 'z');
+    c.feed(s.data(), s.size());
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(!o.err && o.frames.size() == 32768);
+    FrameHeader h{};
+    readHeader(o.frames.back().data(), 5, h);
+    CHECK(h.index == 0x7FFF && h.last);
+  }
+  {
+    Chunker c(1, 1);
+    Out o;
+    std::string s(32769, 'z');
+    c.feed(s.data(), s.size());
+    c.feed("", 0, true);
+    drain(c, o);
+    CHECK(o.err && o.frames.size() <= 32768);
+    uint8_t b[16];
+    CHECK(!c.ready() && c.next(b, sizeof b) == 0);
+  }
+  {
+    Chunker c(1, 10);
+    uint8_t b[8];
+    c.feed("0123456789a", 11);
+    CHECK(c.ready() && c.next(b, sizeof b) == 0 && c.error() && !c.ready());
+  }
+
+  {
+    Live l;
+    uint8_t o[24];
+    CHECK(encodeLive(l, o) == 24);
+    CHECK(o[0] == 1 && o[1] == 0);
+    CHECK(i16(o + 4) == 0 && u16(o + 8) == 0 && u16(o + 10) == 0xFFFF);
+    CHECK((int8_t)o[18] == -1 && o[21] == 255 && u16(o + 22) == 0xFFFF);
+  }
+  {
+    Live l;
+    l.extracting = true; l.pumpRunning = false; l.steam = true; l.manual = false;
+    l.scaleWeightValid = true; l.profileActive = false; l.replayArmed = true; l.wifiConnected = true;
+    l.changeCounter = 0x1234;
+    l.tempC = 93.46f;
+    l.targetTempC = -5.0f;
+    l.pressureBar = 8.994f;
+    l.targetPressureBar = 9.0f;
+    l.weightG = -12.34f;
+    l.extractionMs = 0x01020304u;
+    l.phase = 3;
+    l.pumpPower = 55;
+    l.manualBar = 6.5f;
+    l.scaleBattery = 87;
+    l.wifiSecondsLeft = 599;
+    uint8_t o[24];
+    encodeLive(l, o);
+    CHECK(o[0] == 1);
+    CHECK(o[1] == (0x01 | 0x04 | 0x10 | 0x40 | 0x80));
+    CHECK(o[2] == 0x34 && o[3] == 0x12);
+    CHECK(i16(o + 4) == 935);
+    CHECK(i16(o + 6) == -50);
+    CHECK(u16(o + 8) == 899);
+    CHECK(u16(o + 10) == 900);
+    CHECK(i16(o + 12) == -123);
+    CHECK(o[14] == 4 && o[15] == 3 && o[16] == 2 && o[17] == 1);
+    CHECK(o[18] == 3 && o[19] == 55 && o[20] == 65 && o[21] == 87);
+    CHECK(u16(o + 22) == 599);
+  }
+  {
+    Live l;
+    l.pressureBar = -1.0f;
+    l.weightG = 5000.0f;
+    l.tempC = 9999.0f;
+    l.targetTempC = -9999.0f;
+    l.targetPressureBar = 9999.0f;
+    l.pumpPower = 250;
+    l.manualBar = 99.0f;
+    l.scaleBattery = 300;
+    l.wifiSecondsLeft = 1000000;
+    l.phase = 500;
+    uint8_t o[24];
+    encodeLive(l, o);
+    CHECK(u16(o + 8) == 0);
+    CHECK(i16(o + 12) == 32767);
+    CHECK(i16(o + 4) == 32767 && i16(o + 6) == -32768);
+    CHECK(u16(o + 10) == 0xFFFE);
+    CHECK(o[19] == 100 && o[20] == 255);
+    CHECK(o[21] == 254);
+    CHECK(u16(o + 22) == 0xFFFE);
+    CHECK((int8_t)o[18] == 127);
+    l.weightG = -5000.0f;
+    l.phase = -9;
+    encodeLive(l, o);
+    CHECK(i16(o + 12) == -32768 && (int8_t)o[18] == -1);
+  }
+  {
+    Live l;
+    float nan = std::nanf("");
+    l.tempC = nan; l.targetTempC = nan; l.pressureBar = nan; l.weightG = nan; l.manualBar = nan;
+    l.targetPressureBar = nan;
+    uint8_t o[24];
+    encodeLive(l, o);
+    CHECK(i16(o + 4) == 0 && i16(o + 6) == 0 && u16(o + 8) == 0 && i16(o + 12) == 0 && o[20] == 0);
+    CHECK(u16(o + 10) == 0xFFFF);
+    l.targetPressureBar = -1.0f;
+    encodeLive(l, o);
+    CHECK(u16(o + 10) == 0xFFFF);
+    l.targetPressureBar = 0.0f;
+    encodeLive(l, o);
+    CHECK(u16(o + 10) == 0);
+  }
+
+  CHECK(pairingAllowed(0, 600000));
+  CHECK(pairingAllowed(599999, 600000));
+  CHECK(!pairingAllowed(600000, 600000));
+  CHECK(!pairingAllowed(0, 0));
+  CHECK(keepLink(true, false, false));
+  CHECK(keepLink(true, true, true));
+  CHECK(!keepLink(false, false, false));
+  CHECK(!keepLink(false, true, false));
+  CHECK(!keepLink(false, false, true));
+  CHECK(keepLink(false, true, true));
+
+  if (fails) { printf("%d failed\n", fails); return 1; }
+  printf("all passed\n");
+  return 0;
+}
