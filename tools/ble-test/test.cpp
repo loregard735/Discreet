@@ -92,6 +92,31 @@ int main() {
   }
   {
     Reassembler r;
+    int failures = 0;
+    for (uint16_t i = 0; i < 50; i++) {
+      if (i == 3) continue;
+      add(r, frame(6, i, i == 49, "p"));
+      if (r.failed()) { failures++; CHECK(r.failedId() == 6); }
+    }
+    CHECK(failures == 1);
+    CHECK(add(r, frame(6, 0, false, "GET /a")) == Reassembler::MORE);
+    CHECK(add(r, frame(6, 1, true, "\n")) == Reassembler::DONE && !r.failed());
+    CHECK(add(r, frame(6, 5, true, "x")) == Reassembler::ERROR && r.failed() && r.failedId() == 6);
+    CHECK(add(r, frame(7, 5, true, "x")) == Reassembler::ERROR && r.failed() && r.failedId() == 7);
+  }
+  {
+    Reassembler r;
+    CHECK(add(r, frame(4, 0, false, "POST /p\n")) == Reassembler::MORE);
+    r.abandon(4);
+    CHECK(add(r, frame(4, 1, false, "x")) == Reassembler::ERROR && !r.failed());
+    CHECK(add(r, frame(4, 2, true, "x")) == Reassembler::ERROR && !r.failed());
+    CHECK(add(r, frame(4, 0, true, "GET /b\n")) == Reassembler::DONE && !r.failed());
+    std::string t = r.take();
+    CHECK(t == "GET /b\n" && r.text().empty());
+    CHECK(add(r, frame(5, 0, true, "GET /c\n")) == Reassembler::DONE && r.text() == "GET /c\n");
+  }
+  {
+    Reassembler r;
     CHECK(add(r, frame(1, 0, false, "GET /a"), 1000) == Reassembler::MORE);
     CHECK(add(r, frame(1, 1, false, "b"), 5999) == Reassembler::MORE);
     CHECK(!r.poll(10998));

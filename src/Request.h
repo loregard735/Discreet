@@ -94,4 +94,14 @@ inline bool parseRequest(const char *text, size_t n, Request &out) {
   return true;
 }
 
+// Moves the body out of text instead of copying it: a large request is never held twice.
+inline bool parseRequest(std::string &&text, Request &out) {
+  size_t nl = text.find('\n');
+  if (!parseRequest(text.data(), nl == std::string::npos ? text.size() : nl + 1, out)) return false;
+  if (nl == std::string::npos) return true;
+  text.erase(0, nl + 1);
+  out.body = std::move(text);
+  return true;
+}
+
 }  // namespace comm

@@ -53,9 +53,11 @@ class Reassembler {
     if (active_ && h.id != id_) fail(id_);
     if (!active_) {
       if (h.index != 0) {
-        if (!failed_) { failed_ = true; failedId_ = h.id; }
+        if (muted_ && h.id == mutedId_) return ERROR;
+        if (!failed_) fail(h.id);
         return ERROR;
       }
+      if (h.id == mutedId_) muted_ = false;
       active_ = true;
       id_ = h.id;
       next_ = 0;
@@ -83,6 +85,12 @@ class Reassembler {
   }
 
   const std::string &text() const { return text_; }
+  std::string take() {
+    std::string out;
+    out.swap(text_);
+    done_ = false;
+    return out;
+  }
   uint16_t id() const { return id_; }
   bool failed() const { return failed_; }
   uint16_t failedId() const { return failedId_; }
@@ -91,18 +99,26 @@ class Reassembler {
     text_.shrink_to_fit();
     active_ = done_ = failed_ = false;
   }
+  // Already answered: the rest of this request's frames fail without a new failed().
+  void abandon(uint16_t id) {
+    reset();
+    muted_ = true;
+    mutedId_ = id;
+  }
 
  private:
   void fail(uint16_t id) {
     failed_ = true;
     failedId_ = id;
+    muted_ = true;
+    mutedId_ = id;
     active_ = false;
     text_.clear();
   }
 
   std::string text_;
-  bool active_ = false, done_ = false, failed_ = false;
-  uint16_t id_ = 0, failedId_ = 0, next_ = 0;
+  bool active_ = false, done_ = false, failed_ = false, muted_ = false;
+  uint16_t id_ = 0, failedId_ = 0, mutedId_ = 0, next_ = 0;
   uint32_t lastMs_ = 0;
 };
 

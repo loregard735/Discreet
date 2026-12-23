@@ -88,6 +88,18 @@ int main() {
     w = wifiReply(true, true, true, 600);
     CHECK(w.status == 200 && w.offInS == 600);
   }
+  {
+    Request r;
+    std::string t = "POST /profile?x=1\n{\"a\":1}\nline2";
+    CHECK(parseRequest(std::move(t), r));
+    CHECK(r.method == POST && r.path == "/profile" && r.arg("x") == "1" && r.body == "{\"a\":1}\nline2");
+    std::string g = "GET /getValues";
+    CHECK(parseRequest(std::move(g), r) && r.path == "/getValues" && r.body.empty());
+    std::string bad = "PUT /x\nbody";
+    CHECK(!parseRequest(std::move(bad), r));
+    std::string crlf = "GET /a?b=c\r\n";
+    CHECK(parseRequest(std::move(crlf), r) && r.arg("b") == "c" && r.body.empty());
+  }
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all passed\n");
   return 0;

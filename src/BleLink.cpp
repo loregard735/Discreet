@@ -10,6 +10,8 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+#include "nimble/nimble/host/include/host/ble_hs.h"
+
 #include "BleCore.h"
 #include "BleProtocol.h"
 #include "Request.h"
@@ -35,6 +37,7 @@ const size_t MAX_FRAME = MAX_MTU - 3;
 const size_t SLICE = 2048;
 const uint32_t RETRY_MS = 5;
 const uint32_t GIVE_UP_MS = 2000;
+const int MBUF_RESERVE = 4;
 const uint32_t IDLE_WAIT_MS = 500;
 const uint32_t LOG_EVERY_MS = 5000;
 const int MAX_PEERS = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
@@ -166,11 +169,16 @@ QueueHandle_t events = nullptr;
 NimBLECharacteristic *responseChr = nullptr;
 NimBLECharacteristic *liveChr = nullptr;
 volatile uint32_t droppedFrames = 0;
+volatile uint32_t droppedEvents = 0;
 
 void postFromHostTask(Event &e) {
   if (xQueueSend(events, &e, 0) == pdTRUE) return;
-  if (e.kind == FRAME) free(e.frame.data);
-  droppedFrames = droppedFrames + 1;
+  if (e.kind == FRAME) {
+    free(e.frame.data);
+    droppedFrames = droppedFrames + 1;
+  } else {
+    droppedEvents = droppedEvents + 1;
+  }
 }
 
 class ServerCallbacks : public NimBLEServerCallbacks {
@@ -288,7 +296,9 @@ class Link {
     } catch (const std::bad_alloc &) {
       bleproto::FrameHeader h;
       c.r.reset();
-      if (bleproto::readHeader(data, len, h)) reply(who, h.id, 503, "busy");
+      if (!bleproto::readHeader(data, len, h)) return;
+      c.r.abandon(h.id);
+      reply(who, h.id, 503, "busy");
       return;
     }
     if (c.r.failed()) reply(who, c.r.failedId(), 400, "bad request");
@@ -300,8 +310,7 @@ class Link {
     comm::Response res;
     try {
       comm::Request req;
-      bool ok = comm::parseRequest(c.r.text().data(), c.r.text().size(), req);
-      c.r.reset();
+      bool ok = comm::parseRequest(c.r.take(), req);
       if (!ok) {
         res.status = 400;
         res.body = "bad request";
@@ -402,13 +411,14 @@ class Link {
     return !ch.error();
   }
 
-  // Notify fails when NimBLE has no mbufs left; the frame waits for them to drain.
+  // The mbuf pool is shared with the scale client, ATT write responses and the live packet:
+  // a response stream never takes the last few blocks.
   bool notify(Stamp who, size_t n) {
     uint32_t start = millis();
     for (;;) {
       uint16_t handle, mtu;
       if (!peers.currentForBleTask(who, handle, mtu)) return false;
-      if (responseChr->notify(buf_, n, handle)) return true;
+      if (os_msys_num_free() >= MBUF_RESERVE && responseChr->notify(buf_, n, handle)) return true;
       if (millis() - start >= GIVE_UP_MS) return false;
       vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
     }
@@ -424,16 +434,18 @@ class Link {
   }
 
   void reportDrops(uint32_t now) {
-    uint32_t d = droppedFrames;
-    if (d == reportedDrops_ || now - dropLogMs_ < LOG_EVERY_MS) return;
-    Log.printf("[ble] %u frame(s) dropped, queue full\n", (unsigned)(d - reportedDrops_));
-    reportedDrops_ = d;
+    uint32_t f = droppedFrames, e = droppedEvents;
+    if ((f == reportedFrames_ && e == reportedEvents_) || now - dropLogMs_ < LOG_EVERY_MS) return;
+    Log.printf("[ble] dropped %u request frame(s), %u connection event(s)\n", (unsigned)(f - reportedFrames_),
+               (unsigned)(e - reportedEvents_));
+    reportedFrames_ = f;
+    reportedEvents_ = e;
     dropLogMs_ = now;
   }
 
   Conn conns_[MAX_PEERS];
   uint8_t buf_[bleproto::kHeaderLen + MAX_FRAME];
-  uint32_t abandonedCount_ = 0, abandonLogMs_ = 0, reportedDrops_ = 0, dropLogMs_ = 0;
+  uint32_t abandonedCount_ = 0, abandonLogMs_ = 0, reportedFrames_ = 0, reportedEvents_ = 0, dropLogMs_ = 0;
 };
 
 void bleTask(void *) {
