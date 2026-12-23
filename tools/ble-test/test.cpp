@@ -141,7 +141,24 @@ int main() {
     CHECK(add(r, frame(1, 204, false, std::string(49152 - 204 * 240, 'b'))) == Reassembler::MORE);
     CHECK(r.text().size() == 49152);
     CHECK(add(r, frame(1, 205, true, "c")) == Reassembler::ERROR);
-    CHECK(r.failedId() == 1 && r.text().size() <= 49152);
+    CHECK(r.failed() && r.failedId() == 1 && r.text().empty());
+    CHECK(add(r, frame(1, 206, true, "d")) == Reassembler::ERROR && !r.failed());
+    Reassembler one;
+    CHECK(add(one, frame(2, 0, true, std::string(kMaxRequest + 1, 'z'))) == Reassembler::ERROR);
+    CHECK(one.failed() && one.failedId() == 2 && one.text().empty());
+    Reassembler exact;
+    CHECK(add(exact, frame(3, 0, true, std::string(kMaxRequest, 'z'))) == Reassembler::DONE);
+    CHECK(exact.text().size() == kMaxRequest);
+  }
+  {
+    Reassembler r;
+    const uint8_t shortFrame[3] = {1, 0, 0};
+    CHECK(add(r, frame(7, 0, false, "GET /a"), 100) == Reassembler::MORE);
+    CHECK(r.add(shortFrame, sizeof shortFrame, 101) == Reassembler::ERROR);
+    CHECK(r.failed() && r.failedId() == 7 && r.text().empty());
+    CHECK(add(r, frame(7, 1, true, "b"), 102) == Reassembler::ERROR && !r.failed());
+    CHECK(r.add(nullptr, 0, 103) == Reassembler::ERROR && !r.failed());
+    CHECK(add(r, frame(8, 0, true, "GET /b"), 104) == Reassembler::DONE);
   }
   {
     std::string body(1000, 'x');
@@ -240,6 +257,19 @@ int main() {
     CHECK(!c.ready() && c.next(b, sizeof b) == 0);
   }
   {
+    Chunker c(9, 4);
+    uint8_t b[16];
+    CHECK(!c.ready() && c.next(b, sizeof b) == 0 && !c.error() && !c.done());
+    c.feed("abcd", 4);
+    CHECK(!c.ready() && c.next(b, sizeof b) == 0 && !c.error());
+    c.feed("e", 1, true);
+    CHECK(c.ready() && c.next(b, sizeof b) == 8 && !c.done());
+    CHECK(c.ready() && c.next(b, sizeof b) == 5 && c.done());
+    CHECK(!c.ready() && c.next(b, sizeof b) == 0 && !c.error());
+    FrameHeader h{};
+    CHECK(readHeader(b, 5, h) && h.index == 1 && h.last);
+  }
+  {
     Chunker c(1, 10);
     uint8_t b[8];
     c.feed("0123456789a", 11);
@@ -253,6 +283,21 @@ int main() {
     CHECK(o[0] == 1 && o[1] == 0);
     CHECK(i16(o + 4) == 0 && u16(o + 8) == 0 && u16(o + 10) == 0xFFFF);
     CHECK((int8_t)o[18] == -1 && o[21] == 255 && u16(o + 22) == 0xFFFF);
+  }
+  {
+    Live l;
+    uint8_t o[24];
+    l.tempC = 0.25f; l.targetTempC = -0.25f; l.weightG = 0.75f;
+    l.pressureBar = 0.125f; l.targetPressureBar = 0.375f; l.manualBar = 0.25f;
+    encodeLive(l, o);
+    CHECK(i16(o + 4) == 3 && i16(o + 6) == -3 && i16(o + 12) == 8);
+    CHECK(u16(o + 8) == 13 && u16(o + 10) == 38 && o[20] == 3);
+    l.tempC = 1.25f; l.targetTempC = -1.25f; l.weightG = -0.25f;
+    encodeLive(l, o);
+    CHECK(i16(o + 4) == 13 && i16(o + 6) == -13 && i16(o + 12) == -3);
+    l.tempC = 3276.7f; l.targetTempC = -3276.7f;
+    encodeLive(l, o);
+    CHECK(i16(o + 4) == 32767 && i16(o + 6) == -32767);
   }
   {
     Live l;

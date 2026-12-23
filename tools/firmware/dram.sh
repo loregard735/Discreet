@@ -3,10 +3,12 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 elf="$root/.build/esp32/Discreet.ino.elf"
 map="$root/.build/esp32/Discreet.ino.map"
-readelf="$(find "$root/.tools/firmware-linux" -name xtensa-esp32-elf-readelf -type f | head -n1)"
-size="$(find "$root/.tools/firmware-linux" -name xtensa-esp32-elf-size -type f | head -n1)"
+readelf="$(find "$root/.tools/firmware-linux" -name xtensa-esp32-elf-readelf -type f 2>/dev/null | head -n1 || true)"
+size="$(find "$root/.tools/firmware-linux" -name xtensa-esp32-elf-size -type f 2>/dev/null | head -n1 || true)"
 [ -f "$elf" ] || { echo "no $elf; build first" >&2; exit 1; }
-[ -x "$size" ] || { echo "xtensa-esp32-elf-size not found" >&2; exit 1; }
+[ -n "$size" ] && [ -x "$size" ] || { echo "xtensa-esp32-elf-size not found under $root/.tools/firmware-linux; install the firmware toolchain" >&2; exit 1; }
+[ -n "$readelf" ] && [ -x "$readelf" ] || { echo "xtensa-esp32-elf-readelf not found under $root/.tools/firmware-linux; install the firmware toolchain" >&2; exit 1; }
+[ -f "$map" ] || { echo "no $map; build first" >&2; exit 1; }
 data=$("$size" -A "$elf" | awk '$1==".dram0.data"{print $2}')
 bss=$("$size" -A "$elf" | awk '$1==".dram0.bss"{print $2}')
 read -r origin length < <(awk '$1=="dram0_0_seg"{print $2, $3; exit}' "$map")
