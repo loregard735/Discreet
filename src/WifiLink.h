@@ -19,7 +19,7 @@ unsigned long scaleSearchStartMs();
 // Call from the http task only: it owns the WebServer, OTA and Wi-Fi.
 void wifiWindowLoop();
 
-void requestWifiExtend();
+void requestRestartIntoWifi();
 
 bool wifiWindowClosed();
 

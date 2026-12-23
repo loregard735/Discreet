@@ -693,8 +693,10 @@ static Response handleSelftestStall(const Request &req) {
 
 static Response handleWifi(const Request &req) {
   bool on = req.arg("on") == "1";
-  if (req.viaBle && on) requestWifiExtend();
-  comm::WifiReply w = comm::wifiReply(req.viaBle, on, bluetoothOnlyEnabled(), WIFI_ONLY_MS / 1000);
+  bool restart = req.viaBle && on;
+  if (restart && acDetected) return text(409, "A shot is running");
+  if (restart) requestRestartIntoWifi();
+  comm::WifiReply w = comm::wifiReply(req.viaBle, on, bluetoothOnlyEnabled(), bluetoothOnlyAfterS);
   if (w.status == 403) return text(403, "Bluetooth only");
   if (w.status != 200) return text(w.status, "on=1 expected");
   return text(200, String("{\"wifiOffInS\":") + w.offInS + "}", "application/json");

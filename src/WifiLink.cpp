@@ -15,6 +15,7 @@
 #include "Pins.h"
 #include "Routes.h"
 #include "Shot.h"
+#include "Storage.h"
 #include "WebLog.h"
 #include "WebUi.h"
 
@@ -26,13 +27,14 @@ int bluetoothOnlyAfterS = 0;
 static bool wifiUp = false;
 static unsigned long lastTry = 0;
 static volatile bool wifiClosed = false;
-static volatile bool extendRequested = false;
+static volatile bool restartRequested = false;
+static volatile uint32_t restartRequestedAtMs = 0;
 static volatile bool phoneStarted = false;
 static volatile bool switchFailed = false;
-static volatile uint32_t reopenedAtMs = 0;
 static const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
 static const unsigned long BEACON_MS = 2000;
 static const unsigned long PAGE_GONE_MS = 5000;
+static const uint32_t REPLY_SENT_MS = 1500;
 
 static void wifiOnConnected() {
   wifiUp = true;
@@ -143,15 +145,16 @@ bool bluetoothSwitchInProgress() {
   return bluetoothOnlyEnabled() && millis() >= bluetoothSwitchMs() && !phoneStarted && !switchFailed;
 }
 
-bool wifiOpenAfterSwitch() { return (phoneStarted || switchFailed) && !wifiClosed; }
+bool wifiOpenAfterSwitch() { return switchFailed && !wifiClosed; }
 
-void requestWifiExtend() { extendRequested = true; }
+void requestRestartIntoWifi() {
+  restartRequestedAtMs = millis();
+  restartRequested = true;
+}
 
 static uint32_t wifiLeftMs(uint32_t now) {
-  bool reopened = phoneStarted;
-  uint32_t since = now - (reopened ? reopenedAtMs : 0);
-  uint32_t len = reopened ? WIFI_ONLY_MS : bluetoothSwitchMs();
-  return since < len ? len - since : 0;
+  uint32_t len = bluetoothSwitchMs();
+  return now < len ? len - now : 0;
 }
 
 long wifiOffInS() {
@@ -164,7 +167,6 @@ static void resetWifiRetryTimer(uint32_t now) { lastTry = now; }
 static void wifiReopen(uint32_t now) {
   wifiUp = false;
   resetWifiRetryTimer(now);
-  WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
   server.begin();
@@ -180,6 +182,17 @@ static void wifiClose() {
   WiFi.mode(WIFI_OFF);
 }
 
+static void restartToFreeBluetoothRamForWifi() {
+  if (acDetected) {
+    Log.println("[wifi] a shot started, Wi-Fi not turned on");
+    return;
+  }
+  Log.println("[wifi] restarting with Wi-Fi on");
+  SdLock noSdWriteCutShort;
+  digitalWrite(SSR_PIN, LOW);
+  ESP.restart();
+}
+
 void wifiWindowLoop() {
   if (!bluetoothOnlyEnabled()) return;
   uint32_t now = millis();
@@ -190,21 +203,15 @@ void wifiWindowLoop() {
     wifiClose();
     return;
   }
-  if (extendRequested && phoneStarted) {
-    extendRequested = false;
-    reopenedAtMs = now;
-    if (wifiClosed) {
-      Log.printf("[wifi] Wi-Fi on for %lu s\n", WIFI_ONLY_MS / 1000);
-      wifiReopen(now);
-    }
+  if (restartRequested && phoneStarted && now - restartRequestedAtMs >= REPLY_SENT_MS) {
+    restartRequested = false;
+    restartToFreeBluetoothRamForWifi();
     return;
   }
   if (wifiClosed || switchFailed || otaActive || wifiLeftMs(now) > 0) return;
-  if (phoneStarted) {
-    Log.println("[wifi] Wi-Fi time over, Wi-Fi off");
-    wifiClose();
-    return;
-  }
+  // Only takes effect while Wi-Fi is up. Without it, esp_wifi_start() aborts once Bluetooth is on,
+  // so turning Wi-Fi back on would reboot the board.
+  WiFi.setSleep(true);
   // Wi-Fi and Bluetooth do not fit in RAM together while the phone link is being created.
   wifiClose();
   if (!bleBegin() || !bleLinkBegin()) {
