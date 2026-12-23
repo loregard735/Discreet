@@ -120,6 +120,10 @@ std::atomic<bool> advertisingStarted{false};
 int (*configStoreWrite)(int, const union ble_store_value *) = nullptr;
 blepolicy::RefusedPairing refusedPairing;
 
+bool writtenOnlyByPairing(int type) {
+  return type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC || type == BLE_STORE_OBJ_TYPE_PEER_ADDR;
+}
+
 // Wraps the store's write: the only point where a new bond becomes permanent. The host
 // asks no one before answering a pairing request, and ble_hs_cfg.sm_bonding is global,
 // so turning it off would also stop a new scale from bonding.
@@ -142,7 +146,7 @@ int guardedStoreWrite(int type, const union ble_store_value *val) {
     if (memcmp(d.peer_id_addr.val, peer->val, 6) && memcmp(d.peer_ota_addr.val, peer->val, 6)) continue;
     links[matching++] = {d.role == BLE_GAP_ROLE_SLAVE, peers.refusedFromHostTask(handle)};
   }
-  bool key = type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC;
+  bool key = writtenOnlyByPairing(type);
   if (!blepolicy::refuseStore(links, matching, pairing.open(millis()), key)) return configStoreWrite(type, val);
   if (key) refusedPairing.keysRefused(peer->val);
   return BLE_HS_EREJECT;
