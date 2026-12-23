@@ -5,6 +5,8 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <SD.h>
 
 #include "BleScale.h"
@@ -22,6 +24,7 @@
 #include "Steam.h"
 #include "Storage.h"
 #include "WifiLink.h"
+#include "WifiReply.h"
 #include "WebLog.h"
 
 using comm::Request;
@@ -603,6 +606,15 @@ static Response handleSelftestStall(const Request &req) {
 }
 #endif
 
+static Response handleWifi(const Request &req) {
+  bool on = req.arg("on") == "1";
+  if (req.viaBle && on) wifiExtendWindow();
+  comm::WifiReply w = comm::wifiReply(req.viaBle, on, wifiWindowOnly, WIFI_ONLY_MS / 1000);
+  if (w.status == 403) return text(403, "Bluetooth only");
+  if (w.status != 200) return text(w.status, "on=1 expected");
+  return text(200, String("{\"wifiOffInS\":") + w.offInS + "}", "application/json");
+}
+
 enum : uint8_t { M_GET = 1, M_POST = 2, M_OPTIONS = 4, M_ANY = 7 };
 
 struct RouteEntry {
@@ -638,6 +650,7 @@ static const RouteEntry ROUTES[] = {
   {"/logStatus",       M_GET,     false, handleLogStatus},
   {"/steamtest",       M_GET,     false, handleSteamTest},
   {"/setTime",         M_GET,     false, handleSetTime},
+  {"/wifi",            M_GET,     false, handleWifi},
 #if SELFTEST_STALL
   {"/selftest/stall",  M_GET,     false, handleSelftestStall},
 #endif
@@ -655,7 +668,7 @@ bool isRoute(const std::string &path) {
   return false;
 }
 
-Response route(const Request &req) {
+static Response route(const Request &req) {
   uint8_t bit = req.method == comm::GET ? M_GET : req.method == comm::POST ? M_POST : M_OPTIONS;
   bool pathKnown = false;
   for (const RouteEntry &e : ROUTES) {
@@ -675,4 +688,14 @@ Response route(const Request &req) {
   }
   if (pathKnown || isShotFile(req.path)) return staticFile(req.path);
   return text(404, "File Not Found");
+}
+
+static const SemaphoreHandle_t handlersBusy = xSemaphoreCreateMutex();
+
+Response serveRequest(const Request &req) {
+  xSemaphoreTake(handlersBusy, portMAX_DELAY);
+  struct Release {
+    ~Release() { xSemaphoreGive(handlersBusy); }
+  } release;
+  return isRoute(req.path) ? route(req) : staticFile(req.path);
 }

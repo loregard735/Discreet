@@ -77,7 +77,7 @@ static void handleRequest() {
     }
     const String &plain = server.arg("plain");
     req.body.assign(plain.c_str(), plain.length());
-    res = route(req);
+    res = serveRequest(req);
   } catch (const std::bad_alloc &) {
     res = comm::Response();
     res.status = 503;

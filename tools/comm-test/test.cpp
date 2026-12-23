@@ -1,4 +1,5 @@
 #include "Request.h"
+#include "WifiReply.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -71,6 +72,21 @@ int main() {
   {
     Response p;
     CHECK(p.status == 200 && p.type == "text/plain" && p.body.empty() && p.file.empty() && p.headers.empty());
+  }
+  {
+    Request r;
+    CHECK(parse("GET /wifi?on=1\n", r));
+    CHECK(!r.viaBle);
+    CHECK(wifiReply(r.viaBle, r.arg("on") == "1", true, 600).status == 403);
+    CHECK(wifiReply(false, true, false, 600).status == 403);
+    CHECK(wifiReply(false, false, true, 600).status == 403);
+  }
+  {
+    CHECK(wifiReply(true, false, true, 600).status == 400);
+    WifiReply w = wifiReply(true, true, false, 600);
+    CHECK(w.status == 200 && w.offInS == -1);
+    w = wifiReply(true, true, true, 600);
+    CHECK(w.status == 200 && w.offInS == 600);
   }
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all passed\n");

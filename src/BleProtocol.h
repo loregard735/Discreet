@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace bleproto {
 
@@ -104,8 +106,35 @@ class Reassembler {
   uint32_t lastMs_ = 0;
 };
 
-inline std::string responseHead(int status, const std::string &type) {
-  return std::to_string(status) + " " + type + "\n";
+namespace detail {
+inline void appendLine(std::string &out, const std::string &s) {
+  for (char c : s)
+    if (c != '\n' && c != '\r') out += c;
+}
+inline bool isCors(const std::string &name) {
+  static const char p[] = "access-control-";
+  if (name.size() < sizeof(p) - 1) return false;
+  for (size_t i = 0; i < sizeof(p) - 1; i++)
+    if ((name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]) != p[i]) return false;
+  return true;
+}
+}
+
+// "<status> <type>\n", one "<Name>: <value>\n" per header (CORS left out), then a blank line.
+inline std::string responseHead(int status, const std::string &type,
+                                const std::vector<std::pair<std::string, std::string>> &headers = {}) {
+  std::string out = std::to_string(status) + " ";
+  detail::appendLine(out, type);
+  out += '\n';
+  for (auto &h : headers) {
+    if (h.first.empty() || detail::isCors(h.first)) continue;
+    detail::appendLine(out, h.first);
+    out += ": ";
+    detail::appendLine(out, h.second);
+    out += '\n';
+  }
+  out += '\n';
+  return out;
 }
 
 class Chunker {

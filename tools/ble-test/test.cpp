@@ -120,7 +120,14 @@ int main() {
   {
     std::string body(1000, 'x');
     std::string head = responseHead(200, "application/json");
-    CHECK(head == "200 application/json\n");
+    CHECK(head == "200 application/json\n\n");
+    CHECK(responseHead(404, "text/plain", {}) == "404 text/plain\n\n");
+    CHECK(responseHead(200, "text/plain", {{"X-Log-Next", "42"}}) == "200 text/plain\nX-Log-Next: 42\n\n");
+    CHECK(responseHead(200, "application/json",
+                       {{"Access-Control-Allow-Origin", "*"}, {"access-control-allow-methods", "GET"},
+                        {"Cache-Control", "no-store"}, {"X-Log-Boot", "7"}}) ==
+          "200 application/json\nCache-Control: no-store\nX-Log-Boot: 7\n\n");
+    CHECK(responseHead(200, "text/plain", {{"X-A\n", "1\r\n2"}, {"", "x"}}) == "200 text/plain\nX-A: 12\n\n");
     std::string all = head + body;
     Chunker c(5, 240);
     Out o;

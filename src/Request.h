@@ -14,6 +14,7 @@ struct Request {
   std::string path;
   std::vector<std::pair<std::string, std::string>> args;
   std::string body;
+  bool viaBle = false;
 
   bool hasArg(const char *name) const {
     for (auto &a : args) if (a.first == name) return true;
