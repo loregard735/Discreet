@@ -17,7 +17,12 @@ struct BootPlan {
   bool keepBadMain;
 };
 
-inline BootPlan bootPlan(bool mainExists, bool mainParses, bool tmpExists, bool tmpParses) {
+// TOO_BIG: well-formed for all we know, it just did not fit in memory; no file is touched.
+enum MainState { MAIN_MISSING, MAIN_PARSES, MAIN_DAMAGED, MAIN_TOO_BIG };
+
+inline BootPlan bootPlan(MainState main, bool tmpExists, bool tmpParses) {
+  if (main == MAIN_TOO_BIG) return BootPlan{tmpParses ? TMP : NONE, false, false, false};
+  bool mainExists = main != MAIN_MISSING, mainParses = main == MAIN_PARSES;
   BootPlan p{readFrom(mainExists, tmpExists), false, false, false};
   if (p.read == MAIN && !mainParses && tmpExists && tmpParses) {
     p.read = TMP;

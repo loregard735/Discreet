@@ -39,32 +39,49 @@ void loadSDConfig() {
   SdLock lock;
   startSD();
 
-  StaticJsonDocument<1024> doc;
+  ConfigDoc doc;
+  bool tooBig = false;
   auto read = [&](const char *path, bool &opened) {
     File f = SD.open(path);
     opened = (bool)f;
     if (!f) return false;
-    bool ok = !deserializeJson(doc, f) && doc.is<JsonObject>();
+    DeserializationError e = deserializeJson(doc, f);
     f.close();
-    return ok;
+    tooBig = e == DeserializationError::NoMemory || !doc.capacity();
+    return !e && doc.is<JsonObject>();
   };
   bool mainExists = SD.exists(CONFIG_PATH), tmpExists = SD.exists(CONFIG_TMP_PATH);
   bool opened = false, mainOk = false, tmpOk = false;
   if (mainExists) mainOk = read(CONFIG_PATH, opened);
+  bool mainTooBig = mainExists && tooBig;
   if (!mainOk && tmpExists) {
     bool tmpOpened;
     tmpOk = read(CONFIG_TMP_PATH, tmpOpened);
-    if (!mainExists) opened = tmpOpened;
+    if (!mainExists || mainTooBig) opened = tmpOk;
     else if (!tmpOk) read(CONFIG_PATH, opened);
+  } else if (mainTooBig) {
+    opened = false;
   }
-  cfgfile::BootPlan plan = cfgfile::bootPlan(mainExists, mainOk, tmpExists, tmpOk);
+  cfgfile::MainState main = !mainExists ? cfgfile::MAIN_MISSING
+                            : mainTooBig ? cfgfile::MAIN_TOO_BIG
+                            : mainOk     ? cfgfile::MAIN_PARSES
+                                         : cfgfile::MAIN_DAMAGED;
+  cfgfile::BootPlan plan = cfgfile::bootPlan(main, tmpExists, tmpOk);
+  if (mainTooBig)
+    Log.printf("[cfg] config.json too large to read, files left as they are; %s\n",
+               tmpOk ? "read config.tmp" : "defaults used");
   if (plan.removeTmp) SD.remove(CONFIG_TMP_PATH);
+  bool badKept = false;
   if (plan.keepBadMain) {
     SD.remove(CONFIG_BAD_PATH);
-    if (!SD.rename(CONFIG_PATH, CONFIG_BAD_PATH)) plan.restoreTmp = false;
+    badKept = SD.rename(CONFIG_PATH, CONFIG_BAD_PATH);
+    if (!badKept) plan.restoreTmp = false;
   }
-  if (plan.read == cfgfile::TMP)
-    Log.printf("[cfg] config.json %s, read config.tmp (%s)\n", mainExists ? "unreadable, kept as config.bad" : "missing",
+  if (plan.read == cfgfile::TMP && !mainTooBig)
+    Log.printf("[cfg] config.json %s, read config.tmp (%s)\n",
+               !mainExists ? "missing"
+               : badKept   ? "unreadable, kept as config.bad"
+                           : "unreadable, could not be renamed to config.bad, left in place",
                !plan.restoreTmp ? "not restored"
                : SD.rename(CONFIG_TMP_PATH, CONFIG_PATH) ? "restored as config.json" : "rename failed");
 
@@ -171,7 +188,7 @@ static void putRecipe(JsonDocument &doc) {
 
 static void writeRecipe(const JsonDocument &recipe, const String &summary, uint32_t generation) {
   if (generation != configGeneration) return;
-  DynamicJsonDocument doc(1024);
+  ConfigDoc doc;
   if (!doc.capacity()) { Log.println("[cfg] recipe not saved: out of memory"); return; }
   if (!configRestoreTmp()) { Log.println("[cfg] recipe not saved: config.json missing"); return; }
   File in = SD.open(CONFIG_PATH, FILE_READ);

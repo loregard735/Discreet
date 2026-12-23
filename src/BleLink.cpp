@@ -82,7 +82,7 @@ struct PeerState {
   uint32_t gen = 0;
   uint32_t connectedMs = 0;
   uint8_t addr[6] = {0};
-  bool encrypted = false, bonded = false, refused = false, live = false, replaced = false;
+  bool encrypted = false, bonded = false, refused = false, live = false, replaced = false, provisional = false;
 };
 
 class PhonePeerTable {
@@ -91,27 +91,38 @@ class PhonePeerTable {
                               blepolicy::Admit &verdict) {
     Stamp s;
     portENTER_CRITICAL(&mux_);
-    int held = -1, slot = -1;
+    int phoneLinks = 0, held = -1, slot = -1;
     for (int i = 0; i < MAX_PEERS; i++) {
-      if (peers_[i].handle == BLE_HS_CONN_HANDLE_NONE) {
+      const PeerState &q = peers_[i];
+      if (q.handle == BLE_HS_CONN_HANDLE_NONE) {
         if (slot < 0) slot = i;
-      } else if (!peers_[i].replaced) {
-        held = i;
+        continue;
       }
+      if (q.replaced) continue;
+      phoneLinks++;
+      if (!q.provisional) held = i;
     }
-    bool redial = blepolicy::refusedRecently(refusedKnown_, nowMs, refusedAtMs_) &&
-                  blebonds::sameAddr(refusedAddr_, overTheAirAddr);
-    verdict = blepolicy::admitPhone(held >= 0, held >= 0 && blebonds::sameAddr(peers_[held].addr, overTheAirAddr), redial);
+    bool samePhone = held >= 0 && blebonds::sameAddr(peers_[held].addr, overTheAirAddr);
+    bool refusedRedial = blepolicy::inBackoff(refusedKnown_, nowMs, refusedAtMs_) &&
+                         blebonds::sameAddr(refusedAddr_, overTheAirAddr);
+    bool busyRedial = blepolicy::inBackoff(busyKnown_, nowMs, busyAtMs_) && blebonds::sameAddr(busyAddr_, overTheAirAddr);
+    verdict = blepolicy::admitPhone(phoneLinks, samePhone, refusedRedial, busyRedial);
+    bool admitted = verdict == blepolicy::Admit::ACCEPT || verdict == blepolicy::Admit::PROVISIONAL;
+    if (admitted && slot < 0) verdict = blepolicy::Admit::REFUSE_BUSY;
     if (verdict == blepolicy::Admit::DROP_REFUSED) refusedAtMs_ = nowMs;
-    if (slot < 0 && verdict != blepolicy::Admit::DROP_REFUSED) verdict = blepolicy::Admit::REFUSE_BUSY;
-    if (verdict == blepolicy::Admit::ACCEPT || verdict == blepolicy::Admit::REPLACE_HELD) {
-      if (verdict == blepolicy::Admit::REPLACE_HELD) peers_[held].replaced = true;
+    if (blepolicy::shouldBackoffBusyPhone(verdict, samePhone)) {
+      memcpy(busyAddr_, overTheAirAddr, 6);
+      busyAtMs_ = nowMs;
+      busyKnown_ = true;
+    }
+    if (verdict == blepolicy::Admit::ACCEPT || verdict == blepolicy::Admit::PROVISIONAL) {
       PeerState p;
       p.handle = handle;
       memcpy(p.addr, overTheAirAddr, 6);
       p.mtu = clampMtu(mtu);
       p.gen = peers_[slot].gen + 1;
       p.connectedMs = nowMs;
+      p.provisional = verdict == blepolicy::Admit::PROVISIONAL;
       peers_[slot] = p;
       s = Stamp(slot, p.gen);
     }
@@ -119,11 +130,27 @@ class PhonePeerTable {
     return s;
   }
 
+  bool promoteForBleTask(Stamp s) {
+    bool done = false;
+    portENTER_CRITICAL(&mux_);
+    PeerState &n = peers_[s.slot];
+    if (n.gen == s.gen && n.handle != BLE_HS_CONN_HANDLE_NONE && n.provisional) {
+      n.provisional = false;
+      for (int i = 0; i < MAX_PEERS; i++)
+        if (i != s.slot && peers_[i].handle != BLE_HS_CONN_HANDLE_NONE && !peers_[i].provisional)
+          peers_[i].replaced = true;
+      done = true;
+    }
+    portEXIT_CRITICAL(&mux_);
+    return done;
+  }
+
   Stamp disconnectedFromHostTask(uint16_t handle) {
     Stamp s;
     portENTER_CRITICAL(&mux_);
     int i = find(handle);
     if (i >= 0) {
+      busyKnown_ = blepolicy::clearBackoffWhenHeldPhoneLeft(busyKnown_, !peers_[i].replaced && !peers_[i].provisional);
       PeerState p;
       p.gen = peers_[i].gen + 1;
       peers_[i] = p;
@@ -187,11 +214,14 @@ class PhonePeerTable {
     portEXIT_CRITICAL(&mux_);
   }
 
-  int handlesFromHostTask(uint16_t out[MAX_PEERS]) {
+  int handlesProvisionalFirst(uint16_t out[MAX_PEERS]) {
     int n = 0;
     portENTER_CRITICAL(&mux_);
-    for (int i = 0; i < MAX_PEERS; i++)
-      if (peers_[i].handle != BLE_HS_CONN_HANDLE_NONE) out[n++] = peers_[i].handle;
+    for (int pass = 0; pass < 2; pass++)
+      for (int i = 0; i < MAX_PEERS; i++) {
+        const PeerState &q = peers_[i];
+        if (q.handle != BLE_HS_CONN_HANDLE_NONE && !q.replaced && q.provisional == (pass == 0)) out[n++] = q.handle;
+      }
     portEXIT_CRITICAL(&mux_);
     return n;
   }
@@ -228,13 +258,12 @@ class PhonePeerTable {
     return s;
   }
 
-  bool anyForBleTask() {
-    bool any = false;
+  int linksForBleTask() {
+    int n = 0;
     portENTER_CRITICAL(&mux_);
-    for (int i = 0; i < MAX_PEERS; i++)
-      any = any || (peers_[i].handle != BLE_HS_CONN_HANDLE_NONE && !peers_[i].replaced);
+    for (int i = 0; i < MAX_PEERS; i++) n += peers_[i].handle != BLE_HS_CONN_HANDLE_NONE;
     portEXIT_CRITICAL(&mux_);
-    return any;
+    return n;
   }
 
  private:
@@ -250,6 +279,9 @@ class PhonePeerTable {
   uint8_t refusedAddr_[6] = {0};
   uint32_t refusedAtMs_ = 0;
   bool refusedKnown_ = false;
+  uint8_t busyAddr_[6] = {0};
+  uint32_t busyAtMs_ = 0;
+  bool busyKnown_ = false;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
 };
 
@@ -268,7 +300,7 @@ struct Event {
     struct {
       uint16_t mtu;
       uint8_t addr[6];
-      bool replacing;
+      bool provisional;
     } connected;
     struct {
       uint16_t reason;
@@ -290,7 +322,7 @@ volatile uint32_t droppedFrames = 0;
 volatile uint32_t droppedEvents = 0;
 volatile uint32_t secondPhones = 0;
 volatile uint32_t refusedRedials = 0;
-std::atomic<int8_t> firstAdvertising{-1};
+std::atomic<bool> advertisingStarted{false};
 int (*configStoreWrite)(int, const union ble_store_value *) = nullptr;
 
 // Wraps the store's write: the only point where a new bond becomes permanent. The host
@@ -304,7 +336,7 @@ int (*configStoreWrite)(int, const union ble_store_value *) = nullptr;
 int guardedStoreWrite(int type, const union ble_store_value *val) {
   const ble_addr_t *peer = bleStorePeer(type, val);
   uint16_t handles[MAX_PEERS];
-  int n = peer ? peers.handlesFromHostTask(handles) : 0;
+  int n = peer ? peers.handlesProvisionalFirst(handles) : 0;
   for (int i = 0; i < n; i++) {
     ble_gap_conn_desc d;
     if (ble_gap_conn_find(handles[i], &d) != 0) continue;
@@ -332,8 +364,8 @@ void postFromHostTask(Event &e) {
 class ServerCallbacks : public NimBLEServerCallbacks {
   static void refuseWithoutEnteringTable(NimBLEServer *server, uint16_t handle, blepolicy::Admit verdict) {
     server->disconnect(handle);
-    if (verdict == blepolicy::Admit::REFUSE_BUSY) secondPhones = secondPhones + 1;
-    else refusedRedials = refusedRedials + 1;
+    if (verdict == blepolicy::Admit::DROP_REFUSED) refusedRedials = refusedRedials + 1;
+    else secondPhones = secondPhones + 1;
   }
 
   void onConnect(NimBLEServer *server, NimBLEConnInfo &info) override {
@@ -344,11 +376,11 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     memcpy(e.connected.addr, info.getAddress().getVal(), 6);
     blepolicy::Admit verdict;
     e.who = peers.connectedFromHostTask(info.getConnHandle(), e.connected.addr, e.connected.mtu, millis(), verdict);
-    if (verdict == blepolicy::Admit::REFUSE_BUSY || verdict == blepolicy::Admit::DROP_REFUSED) {
+    if (!e.who.valid()) {
       refuseWithoutEnteringTable(server, info.getConnHandle(), verdict);
       return;
     }
-    e.connected.replacing = verdict == blepolicy::Admit::REPLACE_HELD;
+    e.connected.provisional = verdict == blepolicy::Admit::PROVISIONAL;
     if (e.who.valid()) postFromHostTask(e);
   }
 
@@ -513,9 +545,21 @@ class Link {
     PeerState p;
     if (c.dropping || !peers.currentForBleTask(c.who, p)) return;
     if (c.dropFailedMs && now - c.dropFailedMs < DROP_RETRY_MS) return;
-    blepolicy::Link v = p.replaced ? blepolicy::Link::DROP_REPLACED
-                                   : blepolicy::linkVerdict(window, p.encrypted, p.bonded && !p.refused,
-                                                            blepolicy::elapsedSince(millis(), p.connectedMs));
+    uint32_t since = blepolicy::elapsedSince(millis(), p.connectedMs);
+    blepolicy::Link v;
+    if (p.replaced) {
+      v = blepolicy::Link::DROP_REPLACED;
+    } else if (p.provisional) {
+      blepolicy::Provisional pv = blepolicy::replaceHeldOnlyOnceEncryptedAndBonded(p.encrypted, p.bonded && !p.refused, since);
+      if (pv == blepolicy::Provisional::WAIT) return;
+      if (pv == blepolicy::Provisional::REPLACE_HELD_NOW) {
+        if (peers.promoteForBleTask(c.who)) Log.println("[ble] phone reconnected and bonded, its old link goes");
+        return;
+      }
+      v = p.encrypted ? blepolicy::Link::DROP_UNBONDED : blepolicy::Link::DROP_UNENCRYPTED;
+    } else {
+      v = blepolicy::linkVerdict(window, p.encrypted, p.bonded && !p.refused, since);
+    }
     if (v == blepolicy::Link::KEEP) return;
     uint32_t before;
     if (!NimBLEDevice::getServer()->disconnect(p.handle)) {
@@ -538,7 +582,7 @@ class Link {
   }
 
   bool accepts(const PeerState &p) {
-    return !p.replaced && blepolicy::acceptsRequests(pairing.open(millis()), p.encrypted, p.bonded && !p.refused);
+    return !p.replaced && !p.provisional && blepolicy::acceptsRequests(pairing.open(millis()), p.encrypted, p.bonded && !p.refused);
   }
 
   void live(uint32_t now) {
@@ -575,15 +619,14 @@ class Link {
     if (!advNow_ && now - advCheckMs_ < ADV_CHECK_MS) return;
     advNow_ = false;
     advCheckMs_ = now;
-    bool phone = peers.anyForBleTask();
+    bool want = blepolicy::shouldAdvertise(peers.linksForBleTask());
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
     bool on = adv->isAdvertising();
-    if (phone && on) adv->stop();
-    else if (!phone && !on) on = adv->start();
-    if (firstAdvertising.load(std::memory_order_relaxed) < 0)
-      firstAdvertising.store(on ? 1 : 0, std::memory_order_release);
+    if (!want && on) adv->stop();
+    else if (want && !on) on = adv->start();
+    if (want && on) advertisingStarted.store(true, std::memory_order_release);
     uint32_t before;
-    if (!phone && !on && advFailLog_.pass(now, before))
+    if (want && !on && advFailLog_.pass(now, before))
       Log.printf("[ble] advertising failed to start, retrying (+%u not shown)\n", (unsigned)before);
   }
 
@@ -591,8 +634,9 @@ class Link {
     char addr[18];
     switch (e.kind) {
       case CONNECTED:
+        advNow_ = true;
         Log.printf("[ble] phone connected %s, MTU %u%s\n", addrText(e.connected.addr, addr), e.connected.mtu,
-                   e.connected.replacing ? ", replaces its old link" : "");
+                   e.connected.provisional ? ", same address as the held phone: replaces it once bonded" : "");
         return;
       case ADVERTISE:
         advNow_ = true;
@@ -853,9 +897,9 @@ bool bleLinkBegin() {
     return false;
   }
   uint32_t t0 = millis();
-  while (firstAdvertising.load(std::memory_order_acquire) < 0 && millis() - t0 < FIRST_ADV_WAIT_MS)
+  while (!advertisingStarted.load(std::memory_order_acquire) && millis() - t0 < FIRST_ADV_WAIT_MS)
     vTaskDelay(pdMS_TO_TICKS(10));
-  bool ok = firstAdvertising.load(std::memory_order_acquire) == 1;
+  bool ok = advertisingStarted.load(std::memory_order_acquire);
   Log.printf("[ble] phone link %s, pairing open for %lu min\n", ok ? "advertising" : "not advertising yet",
              (unsigned long)(WIFI_ONLY_MS / 60000));
   return ok;

@@ -151,7 +151,7 @@ static Response handleSaveConfig(const Request &req) {
   });
   if (!read) return busy();
 
-  DynamicJsonDocument merged(1536);
+  ConfigDoc merged;
   if (!merged.capacity()) return busy();
   {
     SdLock lock;

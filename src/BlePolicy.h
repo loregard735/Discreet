@@ -79,19 +79,38 @@ inline bool refuseStore(bool phoneLink, bool windowOpen, bool keyRecord, bool al
   return phoneLink && (alreadyRefused || (keyRecord && !windowOpen));
 }
 
-constexpr uint32_t kRefusedRedialMs = 60000;
+constexpr uint32_t kRedialBackoffMs = 60000;
 
-inline bool refusedRecently(bool known, uint32_t nowMs, uint32_t refusedAtMs) {
-  return known && nowMs - refusedAtMs < kRefusedRedialMs;
+inline bool inBackoff(bool known, uint32_t nowMs, uint32_t sinceMs) {
+  return known && nowMs - sinceMs < kRedialBackoffMs;
 }
 
-enum class Admit { ACCEPT, REPLACE_HELD, REFUSE_BUSY, DROP_REFUSED };
+enum class Admit { ACCEPT, PROVISIONAL, REFUSE_BUSY, DROP_REFUSED, DROP_BUSY_REDIAL };
 
-inline Admit admitPhone(bool held, bool samePhoneAsHeld, bool refusedRedial) {
+inline Admit admitPhone(int phoneLinks, bool samePhoneAsHeld, bool refusedRedial, bool busyRedial) {
   if (refusedRedial) return Admit::DROP_REFUSED;
-  if (!held) return Admit::ACCEPT;
-  return samePhoneAsHeld ? Admit::REPLACE_HELD : Admit::REFUSE_BUSY;
+  bool provisional = phoneLinks == 1 && samePhoneAsHeld;
+  if (busyRedial && !provisional) return Admit::DROP_BUSY_REDIAL;
+  if (phoneLinks == 0) return Admit::ACCEPT;
+  return provisional ? Admit::PROVISIONAL : Admit::REFUSE_BUSY;
 }
+
+inline bool shouldBackoffBusyPhone(Admit a, bool samePhoneAsHeld) { return a == Admit::REFUSE_BUSY && !samePhoneAsHeld; }
+
+// Returns whether the busy backoff stays.
+inline bool clearBackoffWhenHeldPhoneLeft(bool backoffOn, bool heldPhoneLeft) { return backoffOn && !heldPhoneLeft; }
+
+enum class Provisional { WAIT, REPLACE_HELD_NOW, DROP };
+
+inline Provisional replaceHeldOnlyOnceEncryptedAndBonded(bool encrypted, bool bondedNotRefused,
+                                                        uint32_t sinceConnectMs) {
+  if (encrypted) return bondedNotRefused ? Provisional::REPLACE_HELD_NOW : Provisional::DROP;
+  return sinceConnectMs >= kEncryptGraceMs ? Provisional::DROP : Provisional::WAIT;
+}
+
+constexpr int kMaxLinksWhileAdvertising = 1;
+
+inline bool shouldAdvertise(int phoneLinks) { return phoneLinks <= kMaxLinksWhileAdvertising; }
 
 inline bool canSendLive(int freeBlocks) { return freeBlocks >= kLiveReserveBlocks; }
 

@@ -83,10 +83,14 @@ static void loadScaleAddress() {
     rec[0] = prefs.getUChar(OLD_TYPE_KEY, 0);
     if (!blebonds::parseAddrText(old.c_str(), rec + 1)) memset(rec, 0, sizeof rec);
     prefs.remove(NVS_KEY);
-    prefs.remove(OLD_TYPE_KEY);
-    prefs.putBytes(NVS_KEY, rec, sizeof rec);
+    if (prefs.putBytes(NVS_KEY, rec, sizeof rec) == sizeof rec) {
+      prefs.remove(OLD_TYPE_KEY);
+      Log.println("[ble] scale address migrated from the old text format");
+    } else {
+      prefs.putString(NVS_KEY, old);
+      Log.println("[ble] scale address migration failed, old text format kept; used for this boot");
+    }
     n = sizeof rec;
-    Log.println("[ble] scale address migrated from the old text format");
   } else if (hasKey) {
     n = prefs.getBytes(NVS_KEY, rec, sizeof rec);
   }

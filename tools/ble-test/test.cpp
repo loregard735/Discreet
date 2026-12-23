@@ -528,18 +528,35 @@ int main() {
 
   {
     using namespace blepolicy;
-    CHECK(admitPhone(false, false, false) == Admit::ACCEPT);
-    CHECK(admitPhone(true, false, false) == Admit::REFUSE_BUSY);
-    CHECK(admitPhone(true, true, false) == Admit::REPLACE_HELD);
-    CHECK(admitPhone(false, false, true) == Admit::DROP_REFUSED);
-    CHECK(admitPhone(true, true, true) == Admit::DROP_REFUSED);
-    CHECK(admitPhone(true, false, true) == Admit::DROP_REFUSED);
-    CHECK(!refusedRecently(false, 100, 100));
-    CHECK(refusedRecently(true, 100, 100));
-    CHECK(refusedRecently(true, 100 + kRefusedRedialMs - 1, 100));
-    CHECK(!refusedRecently(true, 100 + kRefusedRedialMs, 100));
-    CHECK(refusedRecently(true, 10, 0xFFFFFF00u));
-    CHECK(kRefusedRedialMs == 60000);
+    CHECK(admitPhone(0, false, false, false) == Admit::ACCEPT);
+    CHECK(admitPhone(1, false, false, false) == Admit::REFUSE_BUSY);
+    CHECK(admitPhone(1, true, false, false) == Admit::PROVISIONAL);
+    CHECK(admitPhone(2, true, false, false) == Admit::REFUSE_BUSY);
+    CHECK(admitPhone(2, false, false, false) == Admit::REFUSE_BUSY);
+    CHECK(admitPhone(0, false, true, false) == Admit::DROP_REFUSED);
+    CHECK(admitPhone(1, true, true, false) == Admit::DROP_REFUSED);
+    CHECK(admitPhone(1, false, true, true) == Admit::DROP_REFUSED);
+    CHECK(admitPhone(0, false, false, true) == Admit::DROP_BUSY_REDIAL);
+    CHECK(admitPhone(1, false, false, true) == Admit::DROP_BUSY_REDIAL);
+    CHECK(admitPhone(1, true, false, true) == Admit::PROVISIONAL);
+    CHECK(admitPhone(2, true, false, true) == Admit::DROP_BUSY_REDIAL);
+    CHECK(shouldBackoffBusyPhone(Admit::REFUSE_BUSY, false));
+    CHECK(!shouldBackoffBusyPhone(Admit::REFUSE_BUSY, true));
+    CHECK(!shouldBackoffBusyPhone(Admit::DROP_BUSY_REDIAL, false));
+    CHECK(!shouldBackoffBusyPhone(Admit::ACCEPT, false));
+    CHECK(!inBackoff(false, 100, 100));
+    CHECK(inBackoff(true, 100, 100));
+    CHECK(inBackoff(true, 100 + kRedialBackoffMs - 1, 100));
+    CHECK(!inBackoff(true, 100 + kRedialBackoffMs, 100));
+    CHECK(inBackoff(true, 10, 0xFFFFFF00u));
+    CHECK(replaceHeldOnlyOnceEncryptedAndBonded(false, false, 0) == Provisional::WAIT);
+    CHECK(replaceHeldOnlyOnceEncryptedAndBonded(false, true, kEncryptGraceMs - 1) == Provisional::WAIT);
+    CHECK(replaceHeldOnlyOnceEncryptedAndBonded(false, false, kEncryptGraceMs) == Provisional::DROP);
+    CHECK(replaceHeldOnlyOnceEncryptedAndBonded(true, true, 0) == Provisional::REPLACE_HELD_NOW);
+    CHECK(replaceHeldOnlyOnceEncryptedAndBonded(true, false, 0) == Provisional::DROP);
+    CHECK(clearBackoffWhenHeldPhoneLeft(true, false) && !clearBackoffWhenHeldPhoneLeft(true, true) && !clearBackoffWhenHeldPhoneLeft(false, false));
+    CHECK(shouldAdvertise(0) && shouldAdvertise(1) && !shouldAdvertise(2) && !shouldAdvertise(3));
+    CHECK(kRedialBackoffMs == 60000);
   }
 
   {

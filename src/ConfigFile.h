@@ -7,6 +7,12 @@ extern bool configLoaded;   // config.json was read from the SD card
 static const char *const CONFIG_PATH = "/config.json";
 static const char *const CONFIG_TMP_PATH = "/config.tmp";
 static const char *const CONFIG_BAD_PATH = "/config.bad";
+constexpr size_t CONFIG_DOC_SIZE = 1536;
+// The only document type that reads or merges config.json, so boot load and /saveConfig
+// cannot drift apart.
+struct ConfigDoc : DynamicJsonDocument {
+  ConfigDoc() : DynamicJsonDocument(CONFIG_DOC_SIZE) {}
+};
 
 // Both under SdLock. The file to read the config from (config.tmp if a replace stopped
 // between remove and rename), or nullptr if there is none.
