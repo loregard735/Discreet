@@ -31,8 +31,6 @@
 #include "WebLog.h"
 #include "WifiLink.h"
 
-bool blePhone = false;
-
 static std::atomic<uint16_t> changes{0};
 
 void bumpChangeCounter() { changes.fetch_add(1, std::memory_order_relaxed); }
@@ -489,7 +487,7 @@ class Link {
     c.dropping = true;
     if (p.refused) {
       if (refusedLog_.pass(now, before))
-        Log.printf("[ble] pairing refused after the boot window, link dropped (+%u not shown)\n", (unsigned)before);
+        Log.printf("[ble] pairing refused after the pairing window, link dropped (+%u not shown)\n", (unsigned)before);
     } else if (dropLog_.pass(now, before)) {
       Log.printf("[ble] link dropped by policy: %s (+%u not shown)\n",
                  v == blepolicy::Link::DROP_UNBONDED ? "encrypted but not bonded" : "not encrypted after 30 s",
@@ -752,11 +750,12 @@ void bleTask(void *) {
 }
 
 static TaskHandle_t bleTaskH = nullptr;
+static bool serverReady = false;
 
 TaskHandle_t bleLinkTaskHandle() { return bleTaskH; }
 
-void bleLinkBegin() {
-  if (!bleStarted() || events) return;
+void bleLinkRegister() {
+  if (events) return;
   events = xQueueCreate(QUEUE_LEN, sizeof(Event));
   if (!events) {
     Log.println("[ble] no memory for the frame queue");
@@ -776,11 +775,20 @@ void bleLinkBegin() {
   liveChr = svc->createCharacteristic(
       LIVE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY, LIVE_LEN);
   liveChr->setCallbacks(&liveCallbacks);
-  bool ok = server->start();
-  xTaskCreatePinnedToCore(bleTask, "ble", STACK_BYTES, nullptr, PRIORITY, &bleTaskH, CORE);
+  serverReady = server->start();
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   adv->setName("Discreet");
   adv->addServiceUUID(SERVICE_UUID);
-  ok = adv->start() && ok;
-  Log.printf("[ble] phone link %s\n", ok ? "advertising" : "failed to start");
+  if (!serverReady) Log.println("[ble] phone GATT server failed to start");
+}
+
+void bleLinkBegin() {
+  static bool begun = false;
+  if (begun || !bleStarted() || !events) return;
+  begun = true;
+  pairing.start(millis());
+  xTaskCreatePinnedToCore(bleTask, "ble", STACK_BYTES, nullptr, PRIORITY, &bleTaskH, CORE);
+  bool ok = NimBLEDevice::getAdvertising()->start() && serverReady;
+  Log.printf("[ble] phone link %s, pairing open for %lu min\n", ok ? "advertising" : "failed to start",
+             (unsigned long)(WIFI_ONLY_MS / 60000));
 }

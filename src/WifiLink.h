@@ -10,15 +10,19 @@ void startMDNS();
 void wifiKeepAlive();
 void otaBegin();
 
-extern volatile bool wifiWindowOnly;
+extern int bluetoothOnlyAfterS;
+bool bluetoothOnlyEnabled();
+unsigned long bluetoothSwitchMs();
+bool phoneBluetoothStarted();
+
+unsigned long scaleSearchStartMs();
 
 // Call from the http task only: it owns the WebServer, OTA and Wi-Fi.
 void wifiWindowLoop();
 
-// Safe from any task: the http task restarts the window (and Wi-Fi, if it was off).
-void wifiExtendWindow();
+void requestWifiExtend();
 
 bool wifiWindowClosed();
 
-// Seconds until the window closes, or -1 when there is no window or Wi-Fi is already off.
+constexpr long kWifiOffNever = -1;
 long wifiOffInS();

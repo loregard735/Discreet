@@ -223,25 +223,32 @@ The probe sits outside the boiler, so there's a difference between boiler temp a
 
 ---
 
-## Wi-Fi só nos primeiros 10 minutos
+## Wi-Fi e Bluetooth
 
-Por padrão o Wi-Fi fica ligado o tempo todo. Com `"wifiWindowOnly": true` no `config.json`, a máquina desliga o Wi-Fi 10 minutos depois de ligada, mesmo com a página aberta (uma gravação OTA em andamento termina antes). Nesse momento a página perde a conexão, mas a máquina continua aquecendo e a busca da balança Bluetooth começa. A contagem regressiva aparece só no JSON de `/getValues` (`wifiOffInS`), não na página de status. A página de configuração não tem controle para a opção: envie `POST /saveConfig` só com `{"wifiWindowOnly": true}` (as chaves que o corpo não traz, como `ssid` e `password`, ficam como estavam no `config.json`), ou edite o `config.json` do cartão SD pelas páginas da própria máquina (nunca enviando o arquivo do computador). Ligar a opção depois dos primeiros 10 minutos desliga o Wi-Fi na hora.
+Por padrão (`"bluetoothOnlyAfterS": 0`) a máquina usa só Wi-Fi, o tempo todo, sem economia de energia no Wi-Fi. O Bluetooth liga apenas para procurar a balança: 10 minutos depois de ligar a máquina, ou antes pelo botão de busca da página.
 
-Para voltar a ter Wi-Fi, desligue e ligue a máquina, ou peça `/wifi?on=1` por Bluetooth (veja abaixo).
+Na página de configuração, **Switch to Bluetooth only after (s)** (`bluetoothOnlyAfterS` no `config.json`) troca o Wi-Fi pelo Bluetooth do celular depois de X segundos:
+
+- **Só vale depois de religar.** O valor é lido no boot; salvar outro valor não muda nada até desligar e ligar a máquina.
+- **Mínimo de 60 s.** `0`, valor negativo ou chave ausente = desligado. De 1 a 59 vale como 60: o Wi-Fi depois de ligar a máquina é o que garante uma gravação OTA mesmo que o Bluetooth dê problema. O máximo é 1000000 s. Um valor que não é inteiro é recusado pelo `/saveConfig` com 400.
+- **Nos primeiros X segundos** o Wi-Fi funciona como sempre. A contagem regressiva aparece só no JSON de `/getValues` (`wifiOffInS`), não na página de status.
+- **Em X segundos** o Wi-Fi desliga, mesmo com a página aberta (uma gravação OTA em andamento termina antes), e a máquina passa a aparecer por Bluetooth para o celular. A máquina continua aquecendo normalmente.
+- **Balança.** Com a opção ligada, a busca da balança começa em X segundos ou em 10 minutos, o que vier primeiro (ou antes, pelo botão de busca da página).
+- **Wi-Fi para OTA.** Depois da troca, `GET /wifi?on=1` por Bluetooth liga o Wi-Fi por 10 minutos (com economia de energia, porque o Bluetooth continua ligado) e responde `{"wifiOffInS": 600}`; um novo pedido recomeça os 10 minutos. Pelo HTTP essa rota responde 403.
+- **Wi-Fi mais lento de achar quando religado.** Com o Bluetooth ligado o Wi-Fi fica em economia de energia (modem sleep) e a placa responde menos a broadcasts, então o celular ou o roteador podem demorar mais para achá-la pela rede.
+
+Antigas chaves `blePhone` e `wifiWindowOnly` que tenham ficado no `config.json` são ignoradas.
 
 ---
 
 ## Bluetooth
 
-Com o Bluetooth do celular ligado, a máquina aparece por Bluetooth com o nome `Discreet`. Pelo celular (ou pelo cliente de teste do PC) dá para fazer as mesmas requisições do HTTP (`/getValues`, `/profiles`, `/logData`…) e receber um pacote ao vivo com temperatura, pressão, peso e estado da extração. A balança continua sendo tratada como antes; o Bluetooth do celular convive com ela.
+Com `bluetoothOnlyAfterS` ligado, depois da troca a máquina aparece por Bluetooth com o nome `Discreet`. Pelo celular (ou pelo cliente de teste do PC) dá para fazer as mesmas requisições do HTTP (`/getValues`, `/profiles`, `/logData`…) e receber um pacote ao vivo com temperatura, pressão, peso e estado da extração. A balança continua sendo tratada como antes; o Bluetooth do celular convive com ela.
 
-- **Desligado por padrão.** Sem `"blePhone": true` no `config.json`, a máquina se comporta como antes: o Bluetooth só liga para procurar a balança (depois dos 10 minutos, ou pelo botão de busca da página) e o Wi-Fi fica sem economia de energia até lá. Para ligar, envie `POST /saveConfig` só com `{"blePhone": true}` (as outras chaves ficam como estavam) e desligue e ligue a máquina; a mudança só vale depois de religar. `{"blePhone": false}` desliga do mesmo jeito.
-- **Wi-Fi mais lento de achar.** Com `blePhone` ligado, o Wi-Fi fica em economia de energia (modem sleep) desde o boot, porque o Bluetooth exige isso. A placa responde menos a broadcasts, então o celular ou o roteador podem demorar mais para achá-la pela rede.
-- **Pareamento só nos primeiros 10 minutos.** Depois de ligar a máquina, o celular pode parear durante 10 minutos. Passou disso, celulares novos são recusados e desconectados. Um celular que já pareou continua conectando normalmente depois da janela.
-- **Para parear de novo** (celular novo, ou um que perdeu o pareamento, por exemplo depois de "esquecer dispositivo"): desligue e ligue a máquina e pareie nos 10 minutos seguintes. Se o celular guardou um pareamento antigo, esqueça o `Discreet` nas configurações de Bluetooth antes.
+- **Pareamento só nos 10 minutos depois da troca.** O celular pode parear durante 10 minutos a partir do momento em que o Wi-Fi desliga (X segundos depois de ligar a máquina). Passou disso, celulares novos são recusados e desconectados. Um celular que já pareou continua conectando normalmente depois da janela. `/wifi?on=1` não reabre o pareamento.
+- **Para parear de novo** (celular novo, ou um que perdeu o pareamento, por exemplo depois de "esquecer dispositivo"): desligue e ligue a máquina e pareie nos 10 minutos depois da troca. Se o celular guardou um pareamento antigo, esqueça o `Discreet` nas configurações de Bluetooth antes.
 - **Três pareamentos guardados:** a balança e dois celulares. Um terceiro celular que pareia apaga o celular mais antigo; a balança nunca é apagada.
 - **Um celular por vez.** Enquanto um celular está conectado a máquina para de anunciar, então um segundo celular normalmente nem a vê; se conseguir conectar, é desconectado. O anúncio volta quando o primeiro celular sai. Uma conexão sem criptografia é derrubada depois de 30 s.
-- **Wi-Fi para OTA.** Com `wifiWindowOnly` ligado e o Wi-Fi já desligado, `GET /wifi?on=1` por Bluetooth religa o Wi-Fi por mais 10 minutos e responde `{"wifiOffInS": 600}` (`-1` se a opção não está ligada). Pelo HTTP essa rota responde 403. Isso não reabre o pareamento: só o boot abre os 10 minutos de pareamento.
 
 ### Cliente de teste no PC
 
@@ -259,7 +266,7 @@ python3 tools/ble-test/client.py wifi                           # /wifi?on=1
 python3 tools/ble-test/client.py --address AA:BB:CC:DD:EE:FF req GET /getValues
 ```
 
-O `req` escreve o corpo da resposta no stdout (ou em `-o arquivo`) e imprime o status, o tipo, os cabeçalhos e o MTU negociado no stderr. O `--timeout` (10 s) conta a partir do último pedaço recebido, então respostas longas não estouram. O primeiro pareamento acontece na primeira escrita; faça isso dentro dos 10 minutos.
+O `req` escreve o corpo da resposta no stdout (ou em `-o arquivo`) e imprime o status, o tipo, os cabeçalhos e o MTU negociado no stderr. O `--timeout` (10 s) conta a partir do último pedaço recebido, então respostas longas não estouram. O primeiro pareamento acontece na primeira escrita; faça isso dentro dos 10 minutos depois da troca.
 
 ### Protocolo
 
@@ -288,7 +295,7 @@ Para quem for escrever o app. A fonte de verdade é `src/BleProtocol.h` (quadros
 | 19 | potência da bomba (u8, 0–100 %), `0` com a bomba parada |
 | 20 | bar do dial manual ×10 (u8) |
 | 21 | bateria da balança (u8), `255` = desconhecida |
-| 22–23 | segundos até o Wi-Fi desligar (u16), `0xFFFF` = sem janela |
+| 22–23 | segundos até o Wi-Fi desligar (u16), `0xFFFF` = Wi-Fi desligado ou sem prazo |
 
 ---
 

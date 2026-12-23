@@ -53,6 +53,9 @@ function loadConfig() {
       document.getElementById("bleScale").checked =
         data.bleScale ?? true;
 
+      document.getElementById("bluetoothOnlyAfterS").value =
+        data.bluetoothOnlyAfterS ?? 0;
+
     })
     .catch(error => {
       console.log("Config load failed:", error);
@@ -113,7 +116,11 @@ function saveConfig() {
 
     weightStop: document.getElementById("weightStop").checked,
 
-    bleScale: document.getElementById("bleScale").checked
+    bleScale: document.getElementById("bleScale").checked,
+
+    bluetoothOnlyAfterS: Math.trunc(
+      Number(document.getElementById("bluetoothOnlyAfterS").value)
+    ) || 0
 
   };
 

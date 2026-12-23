@@ -10,6 +10,7 @@
 #include <SD.h>
 
 #include "BleLink.h"
+#include "BlePolicy.h"
 #include "BleScale.h"
 #include "BuildOptions.h"
 #include "ConfigFile.h"
@@ -109,6 +110,10 @@ static Response handleSaveConfig(const Request &req) {
   StaticJsonDocument<1024> doc;
 
   if (deserializeJson(doc, req.body.data(), req.body.size())) return text(400, "Invalid JSON");
+  if (doc.containsKey("bluetoothOnlyAfterS")) {
+    if (!doc["bluetoothOnlyAfterS"].is<long>()) return text(400, "bluetoothOnlyAfterS must be an integer");
+    doc["bluetoothOnlyAfterS"] = blepolicy::clampBluetoothOnlyAfterS(doc["bluetoothOnlyAfterS"].as<long>());
+  }
 
   bool fixed = false;
   float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newBoost, newBoostS;
@@ -144,7 +149,7 @@ static Response handleSaveConfig(const Request &req) {
     if (!merged.is<JsonObject>()) merged.to<JsonObject>();
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
     merged.remove("profile");
-    if (!merged["blePhone"].is<bool>()) merged["blePhone"] = blePhone;
+    if (!merged["bluetoothOnlyAfterS"].is<long>()) merged["bluetoothOnlyAfterS"] = bluetoothOnlyAfterS;
     if (merged.overflowed()) return text(500, "Config too large");
 
     File out = SD.open("/config.tmp", FILE_WRITE);
@@ -173,18 +178,16 @@ static Response handleSaveConfig(const Request &req) {
     PIDonly       = merged["PIDonly"] | PIDonly;
     bleScaleOn    = merged["bleScale"] | true;
     weightStopOn  = merged["weightStop"] | true;
-    wifiWindowOnly = merged["wifiWindowOnly"] | false;
     recipeChanged();
   });
   if (!applied) return busy();
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
   String reply = fixed ? "Saved (some values reset to defaults)" : "Saved";
-  bool phone = merged["blePhone"] | false;
-  if (phone != blePhone) {
-    Log.printf("[cfg] Bluetooth for the phone %s after the next power-up\n", phone ? "on" : "off");
-    reply += phone ? "; Bluetooth for the phone turns on after a restart"
-                   : "; Bluetooth for the phone turns off after a restart";
+  int after = blepolicy::clampBluetoothOnlyAfterS(merged["bluetoothOnlyAfterS"] | 0L);
+  if (after != bluetoothOnlyAfterS) {
+    Log.printf("[cfg] Bluetooth only after %d s (0 = off) from the next power-up\n", after);
+    reply += "; the Bluetooth switch changes after a restart";
   }
   return text(200, reply);
 }
@@ -373,11 +376,11 @@ static Response handleGetValues(const Request &req) {
     doc["weightoffset"] = weightOffset;
     doc["prepressure"] = PrePressureSetpoint;
     doc["bleScale"] = (bool)bleScaleOn;
-    if (!scaleBleStarted && !scaleSearchRequested && millis() < WIFI_ONLY_MS)
-      doc["scaleWaitS"] = (WIFI_ONLY_MS - millis()) / 1000;
+    unsigned long now = millis(), scaleAt = scaleSearchStartMs();
+    if (!scaleBleStarted && !scaleSearchRequested && now < scaleAt) doc["scaleWaitS"] = (scaleAt - now) / 1000;
     doc["weightStop"] = weightStopOn;
     long wifiOff = wifiOffInS();
-    if (wifiOff >= 0) doc["wifiOffInS"] = wifiOff;
+    if (wifiOff != kWifiOffNever) doc["wifiOffInS"] = wifiOff;
     doc["profile"] = profileOn ? activeProfile.name : "";
     doc["profileId"] = profileOn ? activeProfileId : "";
     doc["manual"] = manualOn;
@@ -621,8 +624,8 @@ static Response handleSelftestStall(const Request &req) {
 
 static Response handleWifi(const Request &req) {
   bool on = req.arg("on") == "1";
-  if (req.viaBle && on) wifiExtendWindow();
-  comm::WifiReply w = comm::wifiReply(req.viaBle, on, wifiWindowOnly, WIFI_ONLY_MS / 1000);
+  if (req.viaBle && on) requestWifiExtend();
+  comm::WifiReply w = comm::wifiReply(req.viaBle, on, bluetoothOnlyEnabled(), WIFI_ONLY_MS / 1000);
   if (w.status == 403) return text(403, "Bluetooth only");
   if (w.status != 200) return text(w.status, "on=1 expected");
   return text(200, String("{\"wifiOffInS\":") + w.offInS + "}", "application/json");

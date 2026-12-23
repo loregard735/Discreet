@@ -8,6 +8,7 @@
 #include "BleLink.h"
 #include "BleScale.h"
 #include "Beacon.h"
+#include "BlePolicy.h"
 #include "Buzzer.h"
 #include "HttpTask.h"
 #include "MdnsAnnounce.h"
@@ -20,12 +21,14 @@
 String ssid;
 String password;
 
-volatile bool wifiWindowOnly = false;
+int bluetoothOnlyAfterS = 0;
 
 static bool wifiUp = false;
-static volatile unsigned long wifiWindowEndMs = WIFI_ONLY_MS;
+static unsigned long lastTry = 0;
 static volatile bool wifiClosed = false;
 static volatile bool extendRequested = false;
+static volatile bool phoneStarted = false;
+static volatile uint32_t reopenedAtMs = 0;
 static const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
 static const unsigned long BEACON_MS = 2000;
 static const unsigned long PAGE_GONE_MS = 5000;
@@ -42,7 +45,7 @@ static void wifiOnConnected() {
 void startWiFi(){
 
   WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
-  WiFi.setSleep(blePhone);   // Bluetooth for the phone starts right after; coexistence needs modem sleep
+  WiFi.setSleep(false);
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -79,7 +82,6 @@ static bool nobodyConnected() {
 
 void wifiKeepAlive() {
   if (wifiClosed) return;
-  static unsigned long lastTry = 0;
   static unsigned long lastAnnounce = 0;
   if (WiFi.status() == WL_CONNECTED) {
     if (!wifiUp) {
@@ -128,38 +130,71 @@ void otaBegin() {
   ArduinoOTA.begin(); // Start OTA service
 }
 
+bool bluetoothOnlyEnabled() { return bluetoothOnlyAfterS > 0; }
+
+unsigned long bluetoothSwitchMs() { return bluetoothOnlyEnabled() ? bluetoothOnlyAfterS * 1000UL : 0; }
+
+bool phoneBluetoothStarted() { return phoneStarted; }
+
+unsigned long scaleSearchStartMs() { return blepolicy::scaleSearchStartMs(bluetoothOnlyAfterS, WIFI_ONLY_MS); }
+
 bool wifiWindowClosed() { return wifiClosed; }
 
-void wifiExtendWindow() { extendRequested = true; }
+void requestWifiExtend() { extendRequested = true; }
 
-long wifiOffInS() {
-  if (!wifiWindowOnly || wifiClosed) return -1;
-  long left = (long)(wifiWindowEndMs - millis());
-  return left > 0 ? left / 1000 : 0;
+static uint32_t wifiLeftMs(uint32_t now) {
+  bool reopened = phoneStarted;
+  uint32_t since = now - (reopened ? reopenedAtMs : 0);
+  uint32_t len = reopened ? WIFI_ONLY_MS : bluetoothSwitchMs();
+  return since < len ? len - since : 0;
 }
 
-void wifiWindowLoop() {
-  if (extendRequested) {
-    extendRequested = false;
-    wifiWindowEndMs = millis() + WIFI_ONLY_MS;
-    if (wifiClosed) {
-      Log.println("[wifi] window extended, Wi-Fi on");
-      wifiUp = false;
-      if (bleStarted()) WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
-      WiFi.mode(WIFI_STA);
-      WiFi.begin(ssid.c_str(), password.c_str());
-      server.begin();
-      ArduinoOTA.begin();
-      wifiClosed = false;
-    }
-    return;
-  }
-  if (!wifiWindowOnly || wifiClosed || otaActive) return;
-  if ((long)(millis() - wifiWindowEndMs) < 0) return;
-  Log.println("[wifi] window over, Wi-Fi off");
+long wifiOffInS() {
+  if (!bluetoothOnlyEnabled() || wifiClosed) return kWifiOffNever;
+  return wifiLeftMs(millis()) / 1000;
+}
+
+static void resetWifiRetryTimer(uint32_t now) { lastTry = now; }
+
+static void wifiReopen(uint32_t now) {
+  Log.printf("[wifi] Wi-Fi on for %lu s\n", WIFI_ONLY_MS / 1000);
+  wifiUp = false;
+  resetWifiRetryTimer(now);
+  WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid.c_str(), password.c_str());
+  server.begin();
+  ArduinoOTA.begin();
+  wifiClosed = false;
+}
+
+static void wifiClose() {
   wifiClosed = true;
   server.stop();
   ArduinoOTA.end();
   MDNS.end();
   WiFi.mode(WIFI_OFF);
+}
+
+void wifiWindowLoop() {
+  if (!bluetoothOnlyEnabled()) return;
+  uint32_t now = millis();
+  if (extendRequested) {
+    extendRequested = false;
+    if (!phoneStarted) return;
+    reopenedAtMs = now;
+    if (wifiClosed) wifiReopen(now);
+    return;
+  }
+  if (wifiClosed || otaActive || wifiLeftMs(now) > 0) return;
+  if (phoneStarted) {
+    Log.println("[wifi] Wi-Fi time over, Wi-Fi off");
+    wifiClose();
+    return;
+  }
+  Log.printf("[wifi] %d s after power-on: Wi-Fi off, Bluetooth for the phone on\n", bluetoothOnlyAfterS);
+  wifiClose();
+  bleBegin();
+  bleLinkBegin();
+  phoneStarted = true;
 }

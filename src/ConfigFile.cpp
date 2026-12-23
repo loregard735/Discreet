@@ -4,6 +4,7 @@
 #include <SPI.h>
 
 #include "BleLink.h"
+#include "BlePolicy.h"
 #include "BleScale.h"
 #include "Buzzer.h"
 #include "Heater.h"
@@ -58,8 +59,7 @@ void loadSDConfig() {
     PIDonly = doc["PIDonly"] | PIDonly;
     bleScaleOn = doc["bleScale"] | true;
     weightStopOn = doc["weightStop"] | true;
-    wifiWindowOnly = doc["wifiWindowOnly"] | false;
-    blePhone = doc["blePhone"] | false;
+    bluetoothOnlyAfterS = blepolicy::clampBluetoothOnlyAfterS(doc["bluetoothOnlyAfterS"] | 0L);
     // Recipe saved from the brew screen (saveRecipeIfChanged)
     pressuresetpoint    = constrain((int)(doc["pressure"]    | pressuresetpoint), 3, 13);
     preinftime          = constrain((int)(doc["preinfusion"] | preinftime), 0, 20);
@@ -159,6 +159,7 @@ void printConfig() {
   Log.printf("[cfg] brew %.1f C (setpoint %.1f, offset %d) | steam %.1f C | PIDonly=%d | bleScale=%d | weightStop=%d\n",
                 setpoint - offset, setpoint, offset, steamSetpoint - offset, PIDonly,
                 (int)bleScaleOn, (int)weightStopOn);
+  Log.printf("[cfg] Bluetooth only after %d s (0 = Wi-Fi only)\n", bluetoothOnlyAfterS);
   Log.printf("[cfg] PID in use %.1f/%.1f/%.1f | in config %.1f/%.1f/%.1f\n",
                 myPID.GetKp(), myPID.GetKi(), myPID.GetKd(), Kp, Ki, Kd);
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {

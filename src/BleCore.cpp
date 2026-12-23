@@ -3,12 +3,17 @@
 #include <Preferences.h>
 #include <WiFi.h>
 
+#include <atomic>
+
 #include "nimble/nimble/host/include/host/ble_hs.h"
 
 #include "BleBonds.h"
+#include "BleLink.h"
 #include "WebLog.h"
+#include "WifiLink.h"
 
-static volatile bool started = false;
+static std::atomic<bool> started{false};
+static const SemaphoreHandle_t beginLock = xSemaphoreCreateMutex();
 static portMUX_TYPE scaleMux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t scaleVal[6];
 static uint8_t scaleType = 0;
@@ -162,17 +167,22 @@ class BondKeeper : public NimBLEDeviceCallbacks {
 static BondKeeper bondKeeper;
 
 void bleBegin() {
-  if (started) return;
-  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
-  WiFi.setSleep(true);
-  NimBLEDevice::setDeviceCallbacks(&bondKeeper);
-  NimBLEDevice::init("Discreet");
-  NimBLEDevice::setMTU(247);
-  NimBLEDevice::setSecurityAuth(true, false, true);
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
-  loadScaleAddress();
-  started = true;
-  Log.printf("[ble] started, %d bond(s)\n", NimBLEDevice::getNumBonds());
+  if (started.load(std::memory_order_acquire)) return;
+  xSemaphoreTake(beginLock, portMAX_DELAY);
+  if (!started.load(std::memory_order_relaxed)) {
+    // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
+    WiFi.setSleep(true);
+    NimBLEDevice::setDeviceCallbacks(&bondKeeper);
+    NimBLEDevice::init("Discreet");
+    NimBLEDevice::setMTU(247);
+    NimBLEDevice::setSecurityAuth(true, false, true);
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    loadScaleAddress();
+    if (bluetoothOnlyEnabled()) bleLinkRegister();
+    started.store(true, std::memory_order_release);
+    Log.printf("[ble] started, %d bond(s)\n", NimBLEDevice::getNumBonds());
+  }
+  xSemaphoreGive(beginLock);
 }
 
-bool bleStarted() { return started; }
+bool bleStarted() { return started.load(std::memory_order_acquire); }

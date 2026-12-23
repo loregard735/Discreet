@@ -357,13 +357,43 @@ int main() {
   {
     using namespace blepolicy;
     PairingWindow w(600000);
-    CHECK(w.open(0));
-    CHECK(w.open(599999));
-    CHECK(!w.open(600000));
+    CHECK(!w.open(0));
+    CHECK(!w.open(700000));
+    w.start(60000);
+    CHECK(!w.open(0));
+    CHECK(!w.open(59999));
+    CHECK(w.open(60000));
+    CHECK(w.open(659999));
+    CHECK(!w.open(660000));
+    CHECK(!w.open(60000));
+    CHECK(!w.open(60000u + 0x80000000u));
     CHECK(!w.open(5));
-    CHECK(!w.open(599999));
+    CHECK(!w.open(59999));
+    w.start(700000);
+    CHECK(!w.open(700000));
+    PairingWindow late(600000);
+    late.start(0xFFFFF000u);
+    CHECK(late.open(0xFFFFF000u));
+    CHECK(late.open(1000));
+    CHECK(!late.open(0xFFFFF000u + 600000u));
+    CHECK(!late.open(0xFFFFF000u));
     PairingWindow none(0);
+    none.start(0);
     CHECK(!none.open(0));
+
+    CHECK(clampBluetoothOnlyAfterS(0) == 0);
+    CHECK(clampBluetoothOnlyAfterS(-5) == 0);
+    CHECK(clampBluetoothOnlyAfterS(1) == 60);
+    CHECK(clampBluetoothOnlyAfterS(59) == 60);
+    CHECK(clampBluetoothOnlyAfterS(60) == 60);
+    CHECK(clampBluetoothOnlyAfterS(900) == 900);
+    CHECK(clampBluetoothOnlyAfterS(kMaxSwitchSecondsBeforeMillisWrap + 1) == kMaxSwitchSecondsBeforeMillisWrap);
+    CHECK((uint64_t)kMaxSwitchSecondsBeforeMillisWrap * 1000 < 0x80000000u);
+    CHECK(scaleSearchStartMs(0, 600000) == 600000);
+    CHECK(scaleSearchStartMs(60, 600000) == 60000);
+    CHECK(scaleSearchStartMs(600, 600000) == 600000);
+    CHECK(scaleSearchStartMs(900, 600000) == 600000);
+    CHECK(scaleSearchStartMs(kMaxSwitchSecondsBeforeMillisWrap, 600000) == 600000);
 
     CHECK(linkVerdict(true, false, false, 29999) == Link::KEEP);
     CHECK(linkVerdict(true, false, false, 30000) == Link::DROP_UNENCRYPTED);

@@ -5,10 +5,10 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-extern bool blePhone;
-
 // GATT server for the phone: requests run through the same route()/staticFile() as HTTP.
-// Call once from setup(), after bleBegin() and after storage and profiles are up.
+// bleBegin() registers it, before any scan or connection makes the GATT table immutable.
+void bleLinkRegister();
+
 void bleLinkBegin();
 
 TaskHandle_t bleLinkTaskHandle();

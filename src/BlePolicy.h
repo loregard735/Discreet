@@ -20,17 +20,43 @@ inline uint32_t elapsedSince(uint32_t nowMs, uint32_t thenMs) {
 class PairingWindow {
  public:
   explicit PairingWindow(uint32_t windowMs) : windowMs_(windowMs) {}
+  void start(uint32_t nowMs) {
+    if (started_.load(std::memory_order_acquire)) return;
+    startMs_.store(nowMs, std::memory_order_relaxed);
+    started_.store(true, std::memory_order_release);
+  }
   bool open(uint32_t nowMs) {
+    if (!started_.load(std::memory_order_acquire)) return false;
     if (latchedClosed_.load(std::memory_order_relaxed)) return false;
-    if (bleproto::pairingAllowed(nowMs, windowMs_)) return true;
+    int32_t since = (int32_t)(nowMs - startMs_.load(std::memory_order_relaxed));
+    if (since < 0) return false;
+    if (bleproto::pairingAllowed((uint32_t)since, windowMs_)) return true;
     latchedClosed_.store(true, std::memory_order_relaxed);
     return false;
   }
 
  private:
   const uint32_t windowMs_;
+  std::atomic<uint32_t> startMs_{0};
+  std::atomic<bool> started_{false};
   std::atomic<bool> latchedClosed_{false};
 };
+
+constexpr long kMinWifiSecondsForOta = 60;
+constexpr long kMaxSwitchSecondsBeforeMillisWrap = 1000000;
+
+inline int clampBluetoothOnlyAfterS(long s) {
+  if (s <= 0) return 0;
+  if (s < kMinWifiSecondsForOta) return (int)kMinWifiSecondsForOta;
+  if (s > kMaxSwitchSecondsBeforeMillisWrap) return (int)kMaxSwitchSecondsBeforeMillisWrap;
+  return (int)s;
+}
+
+inline uint32_t scaleSearchStartMs(int bluetoothOnlyAfterS, uint32_t warmUpMs) {
+  if (bluetoothOnlyAfterS <= 0) return warmUpMs;
+  uint32_t switchMs = (uint32_t)bluetoothOnlyAfterS * 1000u;
+  return switchMs < warmUpMs ? switchMs : warmUpMs;
+}
 
 enum class Link { KEEP, DROP_UNENCRYPTED, DROP_UNBONDED };
 
