@@ -192,13 +192,7 @@ static Response handleSaveConfig(const Request &req) {
 
   {
     SdLock lock;
-    File out = SD.open("/config.tmp", FILE_WRITE);
-    if (!out) return text(500, "Write failed");
-    bool ok = serializeJsonPretty(merged, out) > 0;
-    out.close();
-    if (!ok) return text(500, "Write failed");
-    SD.remove("/config.json");
-    if (!SD.rename("/config.tmp", "/config.json")) return text(500, "Write failed");
+    if (!configReplace(merged)) return text(500, "Write failed");
   }
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");

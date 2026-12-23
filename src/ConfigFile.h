@@ -6,12 +6,15 @@ extern bool configLoaded;   // config.json was read from the SD card
 
 static const char *const CONFIG_PATH = "/config.json";
 static const char *const CONFIG_TMP_PATH = "/config.tmp";
+static const char *const CONFIG_BAD_PATH = "/config.bad";
 
 // Both under SdLock. The file to read the config from (config.tmp if a replace stopped
 // between remove and rename), or nullptr if there is none.
 const char *configReadPath();
 // Renames a lone config.tmp back to config.json before a write truncates it. False if it is still lone.
 bool configRestoreTmp();
+// Under SdLock.
+bool configReplace(const JsonDocument &doc);
 
 void startSD();
 void loadSDConfig();

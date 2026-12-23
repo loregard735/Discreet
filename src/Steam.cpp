@@ -31,15 +31,14 @@ bool steamLeverHeld = false;
 volatile bool steamMode = false;
 bool inSteamMode() { return steamMode; }
 
-static void resendPumpPowerAfterOta(int &lastPower) {
-  if (otaActive) lastPower = -1;
-}
+constexpr int kPowerUnsent = -1;
+static int powerToRemember(int power) { return otaActive ? kPowerUnsent : power; }
 
 void steamTest() {
   static bool wasSteam = false;
   static unsigned long lastLow = 0, lastLog = 0, pumpOnSince = 0;
   static bool pumpOn = false;
-  static int lastPower = -1;
+  static int lastPower = kPowerUnsent;
   static bool ready = false, capped = false;
   static unsigned long lastAutoPulse = 0;
   static int autoPulses = 0;
@@ -63,7 +62,7 @@ void steamTest() {
     Log.println("[steam] test on: ms,tempC,bar,raw,rawAvg16,ac,power");
     wasSteam = true;
     pumpOn = false;
-    lastPower = -1;
+    lastPower = kPowerUnsent;
     steamTestTimedOut = false;
     ready = false;
     capped = false;
@@ -109,8 +108,8 @@ void steamTest() {
     Log.println("[steam] pump on for 60 s: stopped, set p again to resume");
   }
   int power = want ? wantPower : 0;
-  resendPumpPowerAfterOta(lastPower);
-  if (power != lastPower) { pump.setBrightness(power); lastPower = power; }
+  if (otaActive) lastPower = kPowerUnsent;
+  if (power != lastPower) { pump.setBrightness(power); lastPower = powerToRemember(power); }
   pumpOn = want;
 
   if (now - lastLog >= STEAM_LOG_MS) {

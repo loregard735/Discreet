@@ -146,8 +146,6 @@ int main() {
     CHECK(readFrom(false, true) == TMP && readFrom(false, false) == NONE);
     BootPlan p = bootPlan(true, true, true, false);
     CHECK(p.read == MAIN && p.removeTmp && !p.restoreTmp);
-    p = bootPlan(true, false, true, true);
-    CHECK(p.read == MAIN && !p.removeTmp && !p.restoreTmp);
     p = bootPlan(true, true, false, false);
     CHECK(p.read == MAIN && !p.removeTmp && !p.restoreTmp);
     p = bootPlan(false, false, true, true);
@@ -156,6 +154,15 @@ int main() {
     CHECK(p.read == TMP && !p.restoreTmp && !p.removeTmp);
     p = bootPlan(false, false, false, false);
     CHECK(p.read == NONE && !p.restoreTmp && !p.removeTmp);
+    p = bootPlan(true, false, true, true);
+    CHECK(p.read == TMP && p.restoreTmp && p.keepBadMain && !p.removeTmp);
+    p = bootPlan(true, false, true, false);
+    CHECK(p.read == MAIN && !p.restoreTmp && !p.keepBadMain && !p.removeTmp);
+    p = bootPlan(true, false, false, false);
+    CHECK(p.read == MAIN && !p.keepBadMain);
+    p = bootPlan(true, true, true, true);
+    CHECK(p.read == MAIN && p.removeTmp && !p.keepBadMain);
+    CHECK(!bootPlan(false, false, true, true).keepBadMain);
   }
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all passed\n");

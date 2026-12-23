@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 
 #include <Arduino.h>
+#include <atomic>
 
 #include "WebLog.h"
 
@@ -54,9 +55,9 @@ bool storageEnqueue(std::function<void()> *job) {
 }
 
 void storageOutOfMemory() {
-  static uint32_t lastLog = 0;
-  uint32_t now = millis();
-  if (lastLog && now - lastLog < 5000) return;
-  lastLog = now ? now : 1;
+  static std::atomic<uint32_t> lastLog{0};
+  uint32_t now = millis(), last = lastLog;
+  if (last && now - last < 5000) return;
+  if (!lastLog.compare_exchange_strong(last, now ? now : 1)) return;
   Log.println("[storage] out of memory, SD job not queued");
 }

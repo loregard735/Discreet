@@ -97,13 +97,13 @@ static bool methodOf(HTTPMethod m, comm::Method &out) {
 }
 
 static void handleRequest() {
-  comm::Request req;
-  if (!methodOf(server.method(), req.method)) {
-    server.sendHeader("Allow", "GET, POST, OPTIONS");
-    server.send(405, "text/plain", "Method Not Allowed");
-    return;
-  }
   try {
+    comm::Request req;
+    if (!methodOf(server.method(), req.method)) {
+      server.sendHeader("Allow", "GET, POST, OPTIONS");
+      server.send(405, "text/plain", "Method Not Allowed");
+      return;
+    }
     req.path = server.uri().c_str();
     if (!isRoute(req.path)) {
       crumbRequest(req.path.c_str());

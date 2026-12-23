@@ -51,12 +51,21 @@ void loadSDConfig() {
   bool mainExists = SD.exists(CONFIG_PATH), tmpExists = SD.exists(CONFIG_TMP_PATH);
   bool opened = false, mainOk = false, tmpOk = false;
   if (mainExists) mainOk = read(CONFIG_PATH, opened);
-  else if (tmpExists) tmpOk = read(CONFIG_TMP_PATH, opened);
+  if (!mainOk && tmpExists) {
+    bool tmpOpened;
+    tmpOk = read(CONFIG_TMP_PATH, tmpOpened);
+    if (!mainExists) opened = tmpOpened;
+    else if (!tmpOk) read(CONFIG_PATH, opened);
+  }
   cfgfile::BootPlan plan = cfgfile::bootPlan(mainExists, mainOk, tmpExists, tmpOk);
   if (plan.removeTmp) SD.remove(CONFIG_TMP_PATH);
+  if (plan.keepBadMain) {
+    SD.remove(CONFIG_BAD_PATH);
+    if (!SD.rename(CONFIG_PATH, CONFIG_BAD_PATH)) plan.restoreTmp = false;
+  }
   if (plan.read == cfgfile::TMP)
-    Log.printf("[cfg] config.json missing, read config.tmp (%s)\n",
-               !plan.restoreTmp ? "unreadable, left as is"
+    Log.printf("[cfg] config.json %s, read config.tmp (%s)\n", mainExists ? "unreadable, kept as config.bad" : "missing",
+               !plan.restoreTmp ? "not restored"
                : SD.rename(CONFIG_TMP_PATH, CONFIG_PATH) ? "restored as config.json" : "rename failed");
 
   if (opened) {
@@ -113,6 +122,22 @@ const char *configReadPath() {
   }
 }
 
+bool configReplace(const JsonDocument &doc) {
+  size_t want = measureJsonPretty(doc);
+  File out = SD.open(CONFIG_TMP_PATH, FILE_WRITE);
+  if (!out) return false;
+  size_t wrote = serializeJsonPretty(doc, out);
+  out.close();
+  File check = SD.open(CONFIG_TMP_PATH, FILE_READ);
+  size_t onCard = check ? check.size() : 0;
+  if (check) check.close();
+  if (wrote != want || onCard != want) {
+    SD.remove(CONFIG_TMP_PATH);
+    return false;
+  }
+  return SD.remove(CONFIG_PATH) && SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
+}
+
 bool configRestoreTmp() {
   if (SD.exists(CONFIG_PATH) || !SD.exists(CONFIG_TMP_PATH)) return true;
   bool ok = SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
@@ -157,11 +182,7 @@ static void writeRecipe(const JsonDocument &recipe, const String &summary, uint3
 
   for (JsonPairConst kv : recipe.as<JsonObjectConst>()) doc[kv.key()] = kv.value();
   doc.remove("profile");
-  File out = SD.open("/config.tmp", FILE_WRITE);
-  if (!out) { Log.println("[cfg] recipe not saved: cannot write"); return; }
-  bool ok = serializeJsonPretty(doc, out) > 0;
-  out.close();
-  if (!ok || !SD.remove("/config.json") || !SD.rename("/config.tmp", "/config.json")) {
+  if (!configReplace(doc)) {
     Log.println("[cfg] recipe not saved: write failed");
     return;
   }
