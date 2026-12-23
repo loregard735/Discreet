@@ -7,6 +7,7 @@
 #include "Pump.h"
 #include "Replay.h"
 #include "Shot.h"
+#include "ShotBoost.h"
 #include "WebLog.h"
 
 prof::Profile activeProfile;
@@ -136,6 +137,18 @@ static float pumpPressureTarget(bool fromOtherTask) {
 float shotPumpPressureTarget() { return pumpPressureTarget(false); }
 
 float livePumpPressureTarget() { return pumpPressureTarget(true); }
+
+float shotSecsToExtraction() {
+  if (!shotPumpRunning()) return NAN;
+  uint32_t shotMs = millis() - acDetectedTime;
+  if (runsManual()) return shotPumpPressureTarget() > boost::EXTRACTION_BAR ? 0 : NAN;
+  if (runsProfile()) {
+    if (profileRunner.ended()) return NAN;
+    return boost::secsToExtraction(runningProfile(), profileRunner.phase(), profileRunner.phaseSecs(shotMs), shotMs / 1000.0f);
+  }
+  ClassicRecipe c = shotClassicRecipe();
+  return max(0.0f, c.preinfusion + c.bloom - shotMs / 1000.0f);
+}
 
 static prof::Sensors profileSensors(float cupWeight) {
   unsigned long now = millis();

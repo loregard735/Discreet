@@ -39,5 +39,8 @@ float shotPumpPressureTarget();
 // Same value, safe to read from another task: leaves the manual trace's search hint alone.
 float livePumpPressureTarget();
 
+// 0 while extracting; NAN when it cannot be told ahead, or the pump has stopped.
+float shotSecsToExtraction();
+
 void profileShotStart(float cupWeight);
 bool profileShotStepUntilLastPhase(float cupWeight);

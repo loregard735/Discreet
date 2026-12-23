@@ -129,6 +129,7 @@ static Response configInUse() {
     doc["steamSetpoint"] = steamSetpoint - offset;
     doc["shotBoost"] = shotBoostC;
     doc["shotBoostSecs"] = shotBoostSecs;
+    doc["shotBoostLeadSecs"] = shotBoostLeadSecs;
     doc["PIDonly"] = PIDonly;
     doc["bleScale"] = (bool)bleScaleOn;
     doc["weightStop"] = (bool)weightStopOn;
@@ -170,7 +171,7 @@ static Response handleSaveConfig(const Request &req) {
   }
 
   bool fixed = false;
-  float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newBoost, newBoostS;
+  float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newBoost, newBoostS, newBoostLead;
   bool read = runInLoop([&] {
     newOffset  = cfgValue(doc, "offset",        0,  15,   8, offset, fixed);
     newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
@@ -182,6 +183,7 @@ static Response handleSaveConfig(const Request &req) {
     newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
     newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
     newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
+    newBoostLead = cfgValue(doc, "shotBoostLeadSecs", 0, 30, 5, shotBoostLeadSecs, fixed);
 
     if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
     if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
@@ -232,6 +234,7 @@ static Response handleSaveConfig(const Request &req) {
     setpoint      = steamMode ? steamSetpoint : brewSetpoint();
     shotBoostC    = newBoost;
     shotBoostSecs = (int)newBoostS;
+    shotBoostLeadSecs = (int)newBoostLead;
     PIDonly       = merged["PIDonly"] | PIDonly;
     bleScaleOn    = merged["bleScale"] | true;
     weightStopOn  = merged["weightStop"] | true;

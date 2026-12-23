@@ -160,6 +160,7 @@ public:
 
   int phase() const { return idx; }
   bool ended() const { return done; }
+  float phaseSecs(uint32_t shotMs) const { return (shotMs - enteredMs) / 1000.0f; }
   float effectiveTarget() const { return target; }
 
   // 0..1 along the phase's axis (public for the tests)

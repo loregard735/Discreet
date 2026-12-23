@@ -43,6 +43,9 @@ function loadConfig() {
       document.getElementById("shotBoostSecs").value =
         data.shotBoostSecs ?? 25;
 
+      document.getElementById("shotBoostLeadSecs").value =
+        data.shotBoostLeadSecs ?? 5;
+
       document.getElementById("setpoint").value =
         data.setpoint || 0;
 
@@ -111,6 +114,10 @@ function saveConfig() {
 
     shotBoostSecs: Number(
       document.getElementById("shotBoostSecs").value
+    ),
+
+    shotBoostLeadSecs: Number(
+      document.getElementById("shotBoostLeadSecs").value
     ),
 
     setpoint: Number(

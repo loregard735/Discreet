@@ -6,6 +6,7 @@
 	"Kd": 40,
 	"shotBoost": 5,
 	"shotBoostSecs": 25,
+	"shotBoostLeadSecs": 5,
 	"setpoint": 93,
 	"targetWeight": 4,
 	"weightOffset": 4,

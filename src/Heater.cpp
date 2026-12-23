@@ -4,8 +4,10 @@
 
 #include "HttpTask.h"
 #include "Pins.h"
+#include "Profiles.h"
 #include "Pump.h"
 #include "Shot.h"
+#include "ShotBoost.h"
 #include "Steam.h"
 #include "WebLog.h"
 
@@ -14,8 +16,10 @@ double Kp = 48.0, Ki = 8, Kd = 50.0;
 
 double shotBoostC = 5;
 int shotBoostSecs = 25;
+int shotBoostLeadSecs = 5;
 double pidTarget;
 static bool shotBoosting = false;
+static boost::ShotBoost boostCurve;
 
 PID myPID(&input, &output, &pidTarget, Kp, Ki, Kd, DIRECT);
 
@@ -101,18 +105,20 @@ static void resetIntegralToHoldingPower() {
 }
 
 static double shotBoost() {
-  double boost = 0;
-  if (acDetected && !inSteamMode() && shotBoostC > 0 && shotBoostSecs > 0) {
-    double left = 1.0 - (millis() - acDetectedTime) / (shotBoostSecs * 1000.0);
-    if (left > 0) boost = shotBoostC * left;
+  double extraC = 0;
+  if (!acDetected) {
+    boostCurve.reset();
+  } else if (!inSteamMode()) {
+    extraC = boostCurve.update(millis() - acDetectedTime, shotSecsToExtraction(), shotBoostLeadSecs, shotBoostSecs, shotBoostC);
   }
-  if (boost > 0) {
+  if (extraC > 0) {
+    if (!shotBoosting) Log.printf("[heater] boost on at %.1f s\n", (millis() - acDetectedTime) / 1000.0);
     shotBoosting = true;
   } else if (shotBoosting) {
     shotBoosting = false;
     if (myPID.GetMode() == AUTOMATIC) resetIntegralToHoldingPower();
   }
-  return boost;
+  return extraC;
 }
 
 static void fullPowerUntilProportionalBand() {

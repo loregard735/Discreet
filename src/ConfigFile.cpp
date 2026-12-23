@@ -103,6 +103,7 @@ void loadSDConfig() {
     steamSetpoint = doc["steamSetpoint"] | steamSetpoint;
     shotBoostC    = constrain((double)(doc["shotBoost"] | shotBoostC), 0.0, 10.0);
     shotBoostSecs = constrain((int)(doc["shotBoostSecs"] | shotBoostSecs), 0, 60);
+    shotBoostLeadSecs = constrain((int)(doc["shotBoostLeadSecs"] | shotBoostLeadSecs), 0, 30);
     PIDonly = doc["PIDonly"] | PIDonly;
     bleScaleOn = doc["bleScale"] | true;
     weightStopOn = doc["weightStop"] | true;
@@ -265,7 +266,7 @@ void printConfig() {
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
     Log.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
   }
-  Log.printf("[cfg] shot boost +%.1f C fading over %d s\n", shotBoostC, shotBoostSecs);
+  Log.printf("[cfg] shot boost +%.1f C from %d s before extraction, fading over %d s\n", shotBoostC, shotBoostLeadSecs, shotBoostSecs);
   Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
   if (profileOn) Log.printf("[cfg] profile '%s' (%d phases) replaces the recipe above\n", activeProfile.name, activeProfile.nPhases);

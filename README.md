@@ -216,6 +216,8 @@ Key variables at the top of the sketch you may want to adjust:
 | `PrePressureSetpoint` | `3` | Pre-infusion pressure (bar) |
 | `preinftime` | `8000` | Pre-infusion duration (ms) |
 | `Kp / Ki / Kd` | `48 / 8 / 50` | PID tuning values |
+| `shotBoostC / shotBoostSecs` | `5 / 25` | Extra °C when extraction starts, and seconds to fade back |
+| `shotBoostLeadSecs` | `5` | Seconds before the end of pre-infusion or bloom that the boost comes on. In a profile, extraction is the first phase that can go above 4 bar |
 
 ### Temperature Offset
 
