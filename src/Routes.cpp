@@ -9,6 +9,7 @@
 #include <freertos/semphr.h>
 #include <SD.h>
 
+#include "BleLink.h"
 #include "BleScale.h"
 #include "BuildOptions.h"
 #include "ConfigFile.h"
@@ -288,10 +289,12 @@ static Response handleAdjust(const Request &req) {
     }
     else if (var == "steam") {
       setpoint = steamSetpoint;
+      if (!steamMode) bumpChangeCounter();
       steamMode = true;
     }
     else if (var == "stopsteam") {
       setpoint = brewSetpoint();
+      if (steamMode) bumpChangeCounter();
       steamMode = false;
     }
     else if (var == "pressuresetpoint") {

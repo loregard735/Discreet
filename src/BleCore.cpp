@@ -113,10 +113,9 @@ void bleLogPending() {
   else Log.printf("[ble] bond store full, deleted %s (rc %d)\n", fromBytes(e.type, e.val).toString().c_str(), e.rc);
 }
 
-static const ble_addr_t* incomingPeer(const ble_store_status_event* e) {
-  const ble_store_value* v = e->overflow.value;
+const ble_addr_t* bleStorePeer(int objType, const ble_store_value* v) {
   if (!v) return nullptr;
-  switch (e->overflow.obj_type) {
+  switch (objType) {
     case BLE_STORE_OBJ_TYPE_OUR_SEC:
     case BLE_STORE_OBJ_TYPE_PEER_SEC:  return &v->sec.peer_addr;
     case BLE_STORE_OBJ_TYPE_CCCD:      return &v->cccd.peer_addr;
@@ -145,7 +144,7 @@ class BondKeeper : public NimBLEDeviceCallbacks {
     for (int i = 0; i < n; i++) memcpy(vals[i], peers[i].val, 6);
     uint8_t s[6];
     bool known = scaleCopy(s);
-    const ble_addr_t* in = incomingPeer(e);
+    const ble_addr_t* in = bleStorePeer(e->overflow.obj_type, e->overflow.value);
     int victim = blebonds::bondToDelete(vals, n, known ? s : nullptr, in ? in->val : nullptr);
     if (victim < 0) {
       recordEviction(nullptr, BLE_HS_ENOMEM);

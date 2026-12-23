@@ -3,6 +3,7 @@
 #include <SD.h>
 #include <SPI.h>
 
+#include "BleLink.h"
 #include "BleScale.h"
 #include "Buzzer.h"
 #include "Heater.h"
@@ -87,6 +88,7 @@ void loadSDConfig() {
 }
 
 void recipeChanged() {
+  bumpChangeCounter();
   recipeDirty = true;
   recipeChangedAt = millis();
 }

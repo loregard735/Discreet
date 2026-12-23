@@ -1,5 +1,6 @@
 #include "Profiles.h"
 
+#include "BleLink.h"
 #include "ConfigFile.h"
 #include "Heater.h"
 #include "ProfileStore.h"
@@ -28,6 +29,7 @@ String selectProfile(const String &id) {
   if (!id.length()) {
     profileOn = false;
     activeProfileId[0] = '\0';
+    bumpChangeCounter();
     Log.println("[profile] classic recipe");
     return "";
   }
@@ -46,6 +48,7 @@ void useProfile(const char *id, const prof::Profile &p) {
   activeProfile = p;
   strlcpy(activeProfileId, id, sizeof(activeProfileId));
   profileOn = true;
+  bumpChangeCounter();
   Log.printf("[profile] '%s' (%s): %d phases, target %s\n", activeProfile.name, activeProfileId, activeProfile.nPhases,
              isnan(activeProfile.targetWeight) ? "from the brew screen" : String(activeProfile.targetWeight, 1).c_str());
 }
@@ -74,6 +77,7 @@ void manualLoop() {
   bool on = manualWanted && millis() - manualAskedMs < MANUAL_LEASE_MS;
   if (on == manualOn) return;
   manualOn = on;
+  bumpChangeCounter();
   Log.printf("[manual] %s\n", on ? "on" : "off");
 }
 

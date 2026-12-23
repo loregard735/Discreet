@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -8,3 +10,8 @@
 void bleLinkBegin();
 
 TaskHandle_t bleLinkTaskHandle();
+
+// Bumped whenever the recipe, active profile, config, manual or steam mode changes; the live
+// packet carries it so the phone knows to fetch again. Safe from any task, never blocks.
+void bumpChangeCounter();
+uint16_t changeCounter();

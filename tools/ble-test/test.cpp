@@ -1,4 +1,5 @@
 #include "BleBonds.h"
+#include "BlePolicy.h"
 #include "BleProtocol.h"
 #include "Request.h"
 #include <cmath>
@@ -350,6 +351,65 @@ int main() {
     CHECK(bondToDelete(peers, 2, peers[0], peers[1]) == -1);
     CHECK(bondToDelete(peers, 1, peers[0], nullptr) == -1);
     CHECK(bondToDelete(peers, 0, nullptr, nullptr) == -1);
+  }
+
+  {
+    using namespace blepolicy;
+    PairingWindow w(600000);
+    CHECK(w.open(0));
+    CHECK(w.open(599999));
+    CHECK(!w.open(600000));
+    CHECK(!w.open(5));
+    CHECK(!w.open(599999));
+    PairingWindow none(0);
+    CHECK(!none.open(0));
+
+    CHECK(linkVerdict(true, false, false, 29999) == Link::KEEP);
+    CHECK(linkVerdict(true, false, false, 30000) == Link::DROP_UNENCRYPTED);
+    CHECK(linkVerdict(true, true, false, 0) == Link::KEEP);
+    CHECK(linkVerdict(false, true, true, 0) == Link::KEEP);
+    CHECK(linkVerdict(false, false, false, 0) == Link::KEEP);
+    CHECK(linkVerdict(false, false, false, 29999) == Link::KEEP);
+    CHECK(linkVerdict(false, false, false, 30000) == Link::DROP_UNENCRYPTED);
+    CHECK(linkVerdict(false, false, true, 30000) == Link::DROP_UNENCRYPTED);
+    CHECK(linkVerdict(false, true, false, 0) == Link::DROP_UNBONDED);
+
+    CHECK(!acceptsRequests(true, false, false));
+    CHECK(acceptsRequests(true, true, false));
+    CHECK(!acceptsRequests(false, true, false));
+    CHECK(acceptsRequests(false, true, true));
+    CHECK(!acceptsRequests(false, false, true));
+
+    CHECK(livePeriodMs(false) == 200);
+    CHECK(livePeriodMs(true) == 50);
+    CHECK(!liveDue(199, 0, false));
+    CHECK(liveDue(200, 0, false));
+    CHECK(!liveDue(49, 0, true));
+    CHECK(liveDue(50, 0, true));
+    CHECK(liveDue(10, 0xFFFFFFD0u, true));
+    CHECK(!liveDue(10, 0xFFFFFFD0u, false));
+
+    CHECK(!refuseStore(false, false, true, true));
+    CHECK(!refuseStore(true, true, true, false));
+    CHECK(refuseStore(true, false, true, false));
+    CHECK(!refuseStore(true, false, false, false));
+    CHECK(refuseStore(true, true, false, true));
+    CHECK(refuseStore(true, false, false, true));
+
+    CHECK(elapsedSince(1000, 400) == 600);
+    CHECK(elapsedSince(400, 1000) == 0);
+    CHECK(elapsedSince(10, 0xFFFFFFF0u) == 26);
+    CHECK(elapsedSince(5, 5) == 0);
+
+    CHECK(!canSendLive(kResponseReserveBlocks));
+    CHECK(!canSendLive(kLiveReserveBlocks - 1));
+    CHECK(canSendLive(kLiveReserveBlocks));
+
+    CHECK(pumpPercent(-3) == 0);
+    CHECK(pumpPercent(0) == 0);
+    CHECK(pumpPercent(128) == 50);
+    CHECK(pumpPercent(255) == 100);
+    CHECK(pumpPercent(400) == 100);
   }
 
   if (fails) { printf("%d failed\n", fails); return 1; }

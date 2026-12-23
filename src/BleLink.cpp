@@ -1,11 +1,13 @@
 #include "BleLink.h"
 
+#include <atomic>
 #include <memory>
 #include <new>
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <SD.h>
+#include <WiFi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -13,11 +15,27 @@
 #include "nimble/nimble/host/include/host/ble_hs.h"
 
 #include "BleCore.h"
+#include "BlePolicy.h"
 #include "BleProtocol.h"
+#include "BleScale.h"
+#include "Heater.h"
+#include "LoadCell.h"
+#include "Profiles.h"
+#include "Pump.h"
+#include "Replay.h"
 #include "Request.h"
 #include "Routes.h"
+#include "Shot.h"
+#include "Steam.h"
 #include "Storage.h"
 #include "WebLog.h"
+#include "WifiLink.h"
+
+static std::atomic<uint16_t> changes{0};
+
+void bumpChangeCounter() { changes.fetch_add(1, std::memory_order_relaxed); }
+
+uint16_t changeCounter() { return changes.load(std::memory_order_relaxed); }
 
 namespace {
 
@@ -37,10 +55,13 @@ const size_t MAX_FRAME = MAX_MTU - 3;
 const size_t SLICE = 2048;
 const uint32_t RETRY_MS = 5;
 const uint32_t GIVE_UP_MS = 2000;
-const int MBUF_RESERVE = 4;
 const uint32_t IDLE_WAIT_MS = 500;
 const uint32_t LOG_EVERY_MS = 5000;
+const uint32_t ADV_CHECK_MS = 1000;
 const int MAX_PEERS = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
+const size_t LIVE_LEN = 24;
+
+blepolicy::PairingWindow pairing(WIFI_ONLY_MS);
 
 // A connection as seen when an event was queued. Any connect or disconnect on the slot bumps
 // its generation, so work stamped for an earlier connection no longer matches.
@@ -52,19 +73,30 @@ struct Stamp {
   bool valid() const { return slot >= 0; }
 };
 
-class PeerTable {
- public:
-  PeerTable() {
-    for (Peer &p : peers_) p = {BLE_HS_CONN_HANDLE_NONE, DEFAULT_MTU, 0};
-  }
+struct PeerState {
+  uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+  uint16_t mtu = DEFAULT_MTU;
+  uint32_t gen = 0;
+  uint32_t connectedMs = 0;
+  bool encrypted = false, bonded = false, refused = false, live = false;
+};
 
-  Stamp connectedFromHostTask(uint16_t handle, uint16_t mtu) {
+class PhonePeerTable {
+ public:
+  Stamp connectedFromHostTask(uint16_t handle, uint16_t mtu, uint32_t nowMs, bool &taken) {
     Stamp s;
     portENTER_CRITICAL(&mux_);
-    for (int i = 0; i < MAX_PEERS && !s.valid(); i++) {
+    taken = false;
+    for (int i = 0; i < MAX_PEERS; i++) taken = taken || peers_[i].handle != BLE_HS_CONN_HANDLE_NONE;
+    for (int i = 0; i < MAX_PEERS && !taken && !s.valid(); i++) {
       if (peers_[i].handle != BLE_HS_CONN_HANDLE_NONE) continue;
-      peers_[i] = {handle, clampMtu(mtu), peers_[i].gen + 1};
-      s = Stamp(i, peers_[i].gen);
+      PeerState p;
+      p.handle = handle;
+      p.mtu = clampMtu(mtu);
+      p.gen = peers_[i].gen + 1;
+      p.connectedMs = nowMs;
+      peers_[i] = p;
+      s = Stamp(i, p.gen);
     }
     portEXIT_CRITICAL(&mux_);
     return s;
@@ -75,8 +107,10 @@ class PeerTable {
     portENTER_CRITICAL(&mux_);
     int i = find(handle);
     if (i >= 0) {
-      peers_[i] = {BLE_HS_CONN_HANDLE_NONE, DEFAULT_MTU, peers_[i].gen + 1};
-      s = Stamp(i, peers_[i].gen);
+      PeerState p;
+      p.gen = peers_[i].gen + 1;
+      peers_[i] = p;
+      s = Stamp(i, p.gen);
     }
     portEXIT_CRITICAL(&mux_);
     return s;
@@ -94,6 +128,52 @@ class PeerTable {
     return s;
   }
 
+  Stamp securityFromHostTask(uint16_t handle, bool encrypted, bool bonded, bool &refused) {
+    Stamp s;
+    portENTER_CRITICAL(&mux_);
+    int i = find(handle);
+    refused = false;
+    if (i >= 0) {
+      peers_[i].encrypted = encrypted;
+      peers_[i].bonded = bonded;
+      refused = peers_[i].refused;
+      s = Stamp(i, peers_[i].gen);
+    }
+    portEXIT_CRITICAL(&mux_);
+    return s;
+  }
+
+  void liveFromHostTask(uint16_t handle, bool on) {
+    portENTER_CRITICAL(&mux_);
+    int i = find(handle);
+    if (i >= 0) peers_[i].live = on;
+    portEXIT_CRITICAL(&mux_);
+  }
+
+  bool refusedFromHostTask(uint16_t handle) {
+    portENTER_CRITICAL(&mux_);
+    int i = find(handle);
+    bool r = i >= 0 && peers_[i].refused;
+    portEXIT_CRITICAL(&mux_);
+    return r;
+  }
+
+  void refuseFromHostTask(uint16_t handle) {
+    portENTER_CRITICAL(&mux_);
+    int i = find(handle);
+    if (i >= 0) peers_[i].refused = true;
+    portEXIT_CRITICAL(&mux_);
+  }
+
+  int handlesFromHostTask(uint16_t out[MAX_PEERS]) {
+    int n = 0;
+    portENTER_CRITICAL(&mux_);
+    for (int i = 0; i < MAX_PEERS; i++)
+      if (peers_[i].handle != BLE_HS_CONN_HANDLE_NONE) out[n++] = peers_[i].handle;
+    portEXIT_CRITICAL(&mux_);
+    return n;
+  }
+
   Stamp stampFromHostTask(uint16_t handle) {
     Stamp s;
     portENTER_CRITICAL(&mux_);
@@ -103,13 +183,19 @@ class PeerTable {
     return s;
   }
 
-  bool currentForBleTask(Stamp s, uint16_t &handle, uint16_t &mtu) {
+  bool currentForBleTask(Stamp s, PeerState &out) {
+    if (!s.valid()) return false;
     portENTER_CRITICAL(&mux_);
-    const Peer &p = peers_[s.slot];
-    bool same = p.gen == s.gen && p.handle != BLE_HS_CONN_HANDLE_NONE;
+    out = peers_[s.slot];
+    portEXIT_CRITICAL(&mux_);
+    return out.gen == s.gen && out.handle != BLE_HS_CONN_HANDLE_NONE;
+  }
+
+  bool currentForBleTask(Stamp s, uint16_t &handle, uint16_t &mtu) {
+    PeerState p;
+    bool same = currentForBleTask(s, p);
     handle = p.handle;
     mtu = p.mtu;
-    portEXIT_CRITICAL(&mux_);
     return same;
   }
 
@@ -120,13 +206,12 @@ class PeerTable {
     return s;
   }
 
- private:
-  struct Peer {
-    uint16_t handle;
-    uint16_t mtu;
-    uint32_t gen;
-  };
+  bool anyForBleTask() {
+    uint16_t h[MAX_PEERS];
+    return handlesFromHostTask(h) > 0;
+  }
 
+ private:
   static uint16_t clampMtu(uint16_t mtu) { return mtu >= DEFAULT_MTU ? mtu : DEFAULT_MTU; }
 
   int find(uint16_t handle) const {
@@ -135,13 +220,13 @@ class PeerTable {
     return -1;
   }
 
-  Peer peers_[MAX_PEERS];
+  PeerState peers_[MAX_PEERS];
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
 };
 
-PeerTable peers;
+PhonePeerTable peers;
 
-enum Kind : uint8_t { FRAME, CONNECTED, DISCONNECTED, MTU_CHANGED };
+enum Kind : uint8_t { FRAME, CONNECTED, DISCONNECTED, MTU_CHANGED, SECURITY };
 
 struct Event {
   Kind kind;
@@ -162,6 +247,9 @@ struct Event {
     struct {
       uint16_t mtu;
     } mtuChanged;
+    struct {
+      bool encrypted, bonded, refused;
+    } security;
   };
 };
 
@@ -170,6 +258,31 @@ NimBLECharacteristic *responseChr = nullptr;
 NimBLECharacteristic *liveChr = nullptr;
 volatile uint32_t droppedFrames = 0;
 volatile uint32_t droppedEvents = 0;
+volatile uint32_t secondPhones = 0;
+int (*configStoreWrite)(int, const union ble_store_value *) = nullptr;
+
+// Wraps the store's write: the only point where a new bond becomes permanent. The host
+// asks no one before answering a pairing request, and ble_hs_cfg.sm_bonding is global,
+// so turning it off would also stop a new scale from bonding.
+// Runs on the host task with the host mutex held; that mutex is recursive, so
+// ble_gap_conn_find (which takes it again) is safe here.
+int guardedStoreWrite(int type, const union ble_store_value *val) {
+  const ble_addr_t *peer = bleStorePeer(type, val);
+  uint16_t handles[MAX_PEERS];
+  int n = peer ? peers.handlesFromHostTask(handles) : 0;
+  for (int i = 0; i < n; i++) {
+    ble_gap_conn_desc d;
+    if (ble_gap_conn_find(handles[i], &d) != 0) continue;
+    if (memcmp(d.peer_id_addr.val, peer->val, 6) && memcmp(d.peer_ota_addr.val, peer->val, 6)) continue;
+    bool key = type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC;
+    if (!blepolicy::refuseStore(d.role == BLE_GAP_ROLE_SLAVE, pairing.open(millis()), key,
+                                peers.refusedFromHostTask(handles[i])))
+      break;
+    peers.refuseFromHostTask(handles[i]);
+    return BLE_HS_EREJECT;
+  }
+  return configStoreWrite(type, val);
+}
 
 void postFromHostTask(Event &e) {
   if (xQueueSend(events, &e, 0) == pdTRUE) return;
@@ -182,12 +295,19 @@ void postFromHostTask(Event &e) {
 }
 
 class ServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer *, NimBLEConnInfo &info) override {
+  void onConnect(NimBLEServer *server, NimBLEConnInfo &info) override {
+    if (!info.isSlave()) return;
     Event e{};
     e.kind = CONNECTED;
     e.connected.mtu = info.getMTU();
     memcpy(e.connected.addr, info.getAddress().getVal(), 6);
-    e.who = peers.connectedFromHostTask(info.getConnHandle(), e.connected.mtu);
+    bool taken;
+    e.who = peers.connectedFromHostTask(info.getConnHandle(), e.connected.mtu, millis(), taken);
+    if (taken) {
+      server->disconnect(info.getConnHandle());
+      secondPhones = secondPhones + 1;
+      return;
+    }
     if (e.who.valid()) postFromHostTask(e);
   }
 
@@ -206,6 +326,22 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     e.mtuChanged.mtu = mtu;
     e.who = peers.mtuFromHostTask(info.getConnHandle(), mtu);
     if (e.who.valid()) postFromHostTask(e);
+  }
+
+  void onAuthenticationComplete(NimBLEConnInfo &info) override {
+    Event e{};
+    e.kind = SECURITY;
+    e.security.encrypted = info.isEncrypted();
+    e.security.bonded = info.isBonded();
+    e.who = peers.securityFromHostTask(info.getConnHandle(), e.security.encrypted, e.security.bonded,
+                                       e.security.refused);
+    if (e.who.valid()) postFromHostTask(e);
+  }
+};
+
+class LiveCallbacks : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &info, uint16_t subValue) override {
+    peers.liveFromHostTask(info.getConnHandle(), (subValue & 1) != 0);
   }
 };
 
@@ -230,22 +366,70 @@ class RequestCallbacks : public NimBLECharacteristicCallbacks {
 
 ServerCallbacks serverCallbacks;
 RequestCallbacks requestCallbacks;
+LiveCallbacks liveCallbacks;
+
+// 64-bit reads are two loads on this core: a write from the loop between them tears the value.
+double settled(const double &v) {
+  const volatile double *p = &v;
+  double a = *p;
+  for (int i = 0; i < 3; i++) {
+    double b = *p;
+    if (memcmp(&a, &b, sizeof a) == 0) break;
+    a = b;
+  }
+  return a;
+}
+
+void buildLive(uint8_t out[LIVE_LEN]) {
+  bleproto::Live l;
+  bool shot = acDetected;
+  bool scale = scaleConnected, cell = loadCellValid;
+  bool steam = steamMode;
+  int off = offset;
+  l.extracting = shot;
+  l.pumpRunning = shotPumpRunning();
+  l.steam = steam;
+  l.manual = manualOn;
+  l.scaleWeightValid = scale || cell;
+  l.profileActive = profileOn;
+  l.replayArmed = replayArmed();
+  l.wifiConnected = WiFi.status() == WL_CONNECTED;
+  l.changeCounter = changeCounter();
+  l.tempC = (float)(settled(input) - off);
+  l.targetTempC = (float)((steam ? settled(setpoint) : settled(setpointBoot)) - off);
+  l.pressureBar = (float)settled(currentPressure);
+  l.targetPressureBar = shotPumpPressureTarget();
+  l.weightG = scale ? scaleWeight : cell ? loadCellWeight : 0;
+  if (shot) {
+    uint32_t ms = millis() - (uint32_t)acDetectedTime;
+    l.extractionMs = ms < 0x80000000u ? ms : 0;
+  }
+  bool profileShown = replayMode() == REPLAY_PROFILE || profileOn;
+  l.phase = shot && profileShown ? profileRunner.phase() : -1;
+  l.pumpPower = blepolicy::pumpPercent(pumppower);
+  l.manualBar = manualBar;
+  l.scaleBattery = scale ? scaleBattery : -1;
+  l.wifiSecondsLeft = wifiOffInS();
+  bleproto::encodeLive(l, out);
+}
 
 class Link {
  public:
   void run() {
     for (;;) {
       Event e;
-      if (xQueueReceive(events, &e, pdMS_TO_TICKS(IDLE_WAIT_MS)) == pdTRUE) handle(e);
+      if (xQueueReceive(events, &e, pdMS_TO_TICKS(waitMs_)) == pdTRUE) handle(e);
       uint32_t now = millis();
+      bool window = pairing.open(now);
       for (int s = 0; s < MAX_PEERS; s++) {
         Conn &c = conns_[s];
         Stamp latest = peers.latestForBleTask(s);
-        if (c.who.gen != latest.gen) {
-          c.r.reset();
-          c.who = latest;
-        } else if (c.r.poll(now)) reply(c.who, c.r.failedId(), 400, "bad request");
+        if (c.who.slot != s || c.who.gen != latest.gen) c.restart(latest);
+        else if (c.r.poll(now)) reply(c.who, c.r.failedId(), 400, "bad request");
+        police(c, now, window);
       }
+      live(now);
+      advertising(now);
       reportDrops(now);
     }
   }
@@ -254,7 +438,97 @@ class Link {
   struct Conn {
     bleproto::Reassembler r;
     Stamp who;
+    uint32_t liveMs = 0;
+    bool dropping = false;
+
+    void restart(Stamp s) {
+      r.reset();
+      who = s;
+      liveMs = 0;
+      dropping = false;
+    }
   };
+
+  struct Gate {
+    uint32_t lastMs = 0, held = 0;
+    bool used = false;
+    bool pass(uint32_t now, uint32_t &before) {
+      if (used && now - lastMs < LOG_EVERY_MS) {
+        held++;
+        return false;
+      }
+      before = held;
+      held = 0;
+      used = true;
+      lastMs = now;
+      return true;
+    }
+  };
+
+  void police(Conn &c, uint32_t now, bool window) {
+    PeerState p;
+    if (c.dropping || !peers.currentForBleTask(c.who, p)) return;
+    blepolicy::Link v = blepolicy::linkVerdict(window, p.encrypted, p.bonded && !p.refused,
+                                               blepolicy::elapsedSince(millis(), p.connectedMs));
+    if (v == blepolicy::Link::KEEP) return;
+    c.dropping = true;
+    NimBLEDevice::getServer()->disconnect(p.handle);
+    uint32_t before;
+    if (p.refused) {
+      if (refusedLog_.pass(now, before))
+        Log.printf("[ble] pairing refused after the boot window, link dropped (+%u not shown)\n", (unsigned)before);
+    } else if (dropLog_.pass(now, before)) {
+      Log.printf("[ble] link dropped by policy: %s (+%u not shown)\n",
+                 v == blepolicy::Link::DROP_UNBONDED ? "encrypted but not bonded" : "not encrypted after 30 s",
+                 (unsigned)before);
+    }
+  }
+
+  bool accepts(const PeerState &p) {
+    return blepolicy::acceptsRequests(pairing.open(millis()), p.encrypted, p.bonded && !p.refused);
+  }
+
+  void live(uint32_t now) {
+    bool shot = acDetected;
+    uint32_t period = blepolicy::livePeriodMs(shot);
+    uint32_t wait = IDLE_WAIT_MS;
+    uint8_t pkt[LIVE_LEN];
+    bool built = false;
+    for (int s = 0; s < MAX_PEERS; s++) {
+      Conn &c = conns_[s];
+      PeerState p;
+      if (c.dropping || !peers.currentForBleTask(c.who, p) || !p.live || !accepts(p)) continue;
+      if (!blepolicy::liveDue(now, c.liveMs, shot)) {
+        uint32_t left = period - (now - c.liveMs);
+        if (left < wait) wait = left;
+        continue;
+      }
+      c.liveMs = now;
+      if (period < wait) wait = period;
+      if (!blepolicy::canSendLive(os_msys_num_free())) {
+        liveSkipped_++;
+        continue;
+      }
+      if (!built) {
+        buildLive(pkt);
+        built = true;
+      }
+      if (!liveChr->notify(pkt, LIVE_LEN, p.handle)) liveSkipped_++;
+    }
+    waitMs_ = wait ? wait : 1;
+  }
+
+  // Legacy advertising stops when a phone connects; the server restarts it on every
+  // disconnect, including a refused second phone's.
+  void advertising(uint32_t now) {
+    if (now - advCheckMs_ < ADV_CHECK_MS) return;
+    advCheckMs_ = now;
+    bool phone = peers.anyForBleTask();
+    NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    bool on = adv->isAdvertising();
+    if (phone && on) adv->stop();
+    else if (!phone && !on) adv->start();
+  }
 
   void handle(Event &e) {
     char addr[18];
@@ -263,12 +537,16 @@ class Link {
         Log.printf("[ble] phone connected %s, MTU %u\n", addrText(e.connected.addr, addr), e.connected.mtu);
         return;
       case DISCONNECTED:
-        conns_[e.who.slot].r.reset();
+        conns_[e.who.slot].restart(e.who);
         Log.printf("[ble] phone disconnected %s (reason 0x%x)\n", addrText(e.disconnected.addr, addr),
                    e.disconnected.reason);
         return;
       case MTU_CHANGED:
         Log.printf("[ble] MTU %u\n", e.mtuChanged.mtu);
+        return;
+      case SECURITY:
+        Log.printf("[ble] phone %s%s\n", e.security.encrypted ? "encrypted" : "not encrypted",
+                   e.security.refused ? ", new bond refused" : e.security.bonded ? ", bonded" : "");
         return;
       case FRAME:
         frame(e.who, e.frame.data, e.frame.len);
@@ -283,13 +561,10 @@ class Link {
   }
 
   void frame(Stamp who, const uint8_t *data, uint16_t len) {
-    uint16_t handle, mtu;
-    if (!peers.currentForBleTask(who, handle, mtu)) return;
+    PeerState p;
+    if (!peers.currentForBleTask(who, p) || !accepts(p)) return;
     Conn &c = conns_[who.slot];
-    if (c.who.gen != who.gen) {
-      c.r.reset();
-      c.who = who;
-    }
+    if (c.who.gen != who.gen) c.restart(who);
     bleproto::Reassembler::Result res;
     try {
       res = c.r.add(data, len, millis());
@@ -407,6 +682,7 @@ class Link {
     while (ch.ready()) {
       size_t n = ch.next(buf_, sizeof(buf_));
       if (n == 0 || !notify(who, n)) return false;
+      live(millis());
     }
     return !ch.error();
   }
@@ -418,7 +694,7 @@ class Link {
     for (;;) {
       uint16_t handle, mtu;
       if (!peers.currentForBleTask(who, handle, mtu)) return false;
-      if (os_msys_num_free() >= MBUF_RESERVE && responseChr->notify(buf_, n, handle)) return true;
+      if (os_msys_num_free() >= blepolicy::kResponseReserveBlocks && responseChr->notify(buf_, n, handle)) return true;
       if (millis() - start >= GIVE_UP_MS) return false;
       vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
     }
@@ -434,18 +710,27 @@ class Link {
   }
 
   void reportDrops(uint32_t now) {
-    uint32_t f = droppedFrames, e = droppedEvents;
-    if ((f == reportedFrames_ && e == reportedEvents_) || now - dropLogMs_ < LOG_EVERY_MS) return;
-    Log.printf("[ble] dropped %u request frame(s), %u connection event(s)\n", (unsigned)(f - reportedFrames_),
-               (unsigned)(e - reportedEvents_));
+    uint32_t f = droppedFrames, e = droppedEvents, p = secondPhones;
+    bool news = f != reportedFrames_ || e != reportedEvents_ || p != reportedPhones_ || liveSkipped_;
+    if (!news || now - dropLogMs_ < LOG_EVERY_MS) return;
+    if (f != reportedFrames_ || e != reportedEvents_)
+      Log.printf("[ble] dropped %u request frame(s), %u connection event(s)\n", (unsigned)(f - reportedFrames_),
+                 (unsigned)(e - reportedEvents_));
+    if (p != reportedPhones_)
+      Log.printf("[ble] second phone refused %u time(s)\n", (unsigned)(p - reportedPhones_));
+    if (liveSkipped_) Log.printf("[ble] %u live packet(s) skipped, no buffer\n", (unsigned)liveSkipped_);
     reportedFrames_ = f;
     reportedEvents_ = e;
+    reportedPhones_ = p;
+    liveSkipped_ = 0;
     dropLogMs_ = now;
   }
 
   Conn conns_[MAX_PEERS];
   uint8_t buf_[bleproto::kHeaderLen + MAX_FRAME];
   uint32_t abandonedCount_ = 0, abandonLogMs_ = 0, reportedFrames_ = 0, reportedEvents_ = 0, dropLogMs_ = 0;
+  uint32_t reportedPhones_ = 0, liveSkipped_ = 0, advCheckMs_ = 0, waitMs_ = IDLE_WAIT_MS;
+  Gate refusedLog_, dropLog_;
 };
 
 void bleTask(void *) {
@@ -467,6 +752,8 @@ void bleLinkBegin() {
     return;
   }
   NimBLEServer *server = NimBLEDevice::createServer();
+  configStoreWrite = ble_hs_cfg.store_write_cb;
+  ble_hs_cfg.store_write_cb = guardedStoreWrite;
   server->setCallbacks(&serverCallbacks, false);
   server->advertiseOnDisconnect(true);
   NimBLEService *svc = server->createService(SERVICE_UUID);
@@ -476,7 +763,8 @@ void bleLinkBegin() {
   responseChr = svc->createCharacteristic(
       RESPONSE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY, MAX_FRAME);
   liveChr = svc->createCharacteristic(
-      LIVE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY, 24);
+      LIVE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY, LIVE_LEN);
+  liveChr->setCallbacks(&liveCallbacks);
   bool ok = server->start();
   xTaskCreatePinnedToCore(bleTask, "ble", STACK_BYTES, nullptr, PRIORITY, &bleTaskH, CORE);
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
