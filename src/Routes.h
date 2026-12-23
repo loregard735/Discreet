@@ -4,7 +4,7 @@
 
 #include "Request.h"
 
-extern unsigned long lastPagePollAt;
+extern unsigned long lastWifiPagePollAt;
 
 // The http and ble tasks both serve through this: handlers keep static state, so one runs at a time.
 comm::Response serveRequest(const comm::Request &req);

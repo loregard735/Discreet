@@ -1,5 +1,6 @@
 #include "Routes.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -32,7 +33,7 @@
 using comm::Request;
 using comm::Response;
 
-unsigned long lastPagePollAt = 0;
+unsigned long lastWifiPagePollAt = 0;
 
 static Response text(int status, const String &body, const char *type = "text/plain") {
   Response r;
@@ -360,8 +361,9 @@ static Response handleTemp(const Request &req) {
 
 static Response handleGetValues(const Request &req) {
   crumbRequest(req.path.c_str());
-  return inLoop([] {
-    lastPagePollAt = millis();
+  bool viaBle = req.viaBle;
+  return inLoop([viaBle] {
+    if (!viaBle) lastWifiPagePollAt = millis();
 
     StaticJsonDocument<1024> doc;
     doc["setpoint"] = int((steamMode ? setpoint : setpointBoot) - offset);
@@ -727,12 +729,25 @@ static Response route(const Request &req) {
   return text(404, "File Not Found");
 }
 
-static const SemaphoreHandle_t handlersBusy = xSemaphoreCreateMutex();
+static std::atomic<SemaphoreHandle_t> handlersBusy{nullptr};
+
+static SemaphoreHandle_t lazyHandlersLock() {
+  SemaphoreHandle_t m = handlersBusy.load(std::memory_order_acquire);
+  if (m) return m;
+  SemaphoreHandle_t mine = xSemaphoreCreateMutex();
+  if (!mine) return nullptr;
+  if (handlersBusy.compare_exchange_strong(m, mine, std::memory_order_acq_rel)) return mine;
+  vSemaphoreDelete(mine);
+  return m;
+}
 
 Response serveRequest(const Request &req) {
-  xSemaphoreTake(handlersBusy, portMAX_DELAY);
+  SemaphoreHandle_t lock = lazyHandlersLock();
+  if (!lock) return text(503, "busy");
+  xSemaphoreTake(lock, portMAX_DELAY);
   struct Release {
-    ~Release() { xSemaphoreGive(handlersBusy); }
-  } release;
+    SemaphoreHandle_t m;
+    ~Release() { xSemaphoreGive(m); }
+  } release{lock};
   return isRoute(req.path) ? route(req) : staticFile(req.path);
 }

@@ -34,6 +34,20 @@ public:
     return v_[i] + (v_[i + 1] - v_[i]) * ((float)(t_ms - t_[i]) / span);
   }
 
+  // Same result as targetAt() without moving its search hint: for readers on other tasks.
+  float peekTargetAt(uint32_t t_ms) const {
+    if (n_ == 0 || t_ms > t_[n_ - 1]) return NAN;
+    if (t_ms <= t_[0]) return v_[0];
+    uint16_t lo = 0, hi = n_ - 1;
+    while (hi - lo > 1) {
+      uint16_t mid = (uint16_t)((lo + hi) / 2);
+      if (t_[mid] < t_ms) lo = mid;
+      else hi = mid;
+    }
+    float span = (float)(t_[hi] - t_[lo]);
+    return v_[lo] + (v_[hi] - v_[lo]) * ((float)(t_ms - t_[lo]) / span);
+  }
+
 private:
   uint32_t t_[MAX_POINTS];
   float v_[MAX_POINTS];

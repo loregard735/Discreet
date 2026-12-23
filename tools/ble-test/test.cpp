@@ -440,6 +440,95 @@ int main() {
     CHECK(canSendLive(kResponseReserveBlocks - 1));
   }
 
+  {
+    uint8_t o[24];
+    Live l;
+    l.tempC = liveTempC(true, 93.4f);
+    encodeLive(l, o);
+    CHECK(u16(o + 4) == kTempInvalid);
+    l.tempC = liveTempC(true, 2000.0f);
+    encodeLive(l, o);
+    CHECK(u16(o + 4) == kTempInvalid);
+    l.tempC = liveTempC(false, 93.4f);
+    encodeLive(l, o);
+    CHECK(i16(o + 4) == 934);
+  }
+
+  {
+    CHECK(grownCapacity(0, 1) == 512);
+    CHECK(grownCapacity(0, 600) == 1024);
+    CHECK(grownCapacity(512, 513) == 1024);
+    CHECK(grownCapacity(1024, 4000) == 4096);
+    CHECK(grownCapacity(32768, 32769) == kMaxRequest);
+    CHECK(grownCapacity(32768, kMaxRequest) == kMaxRequest);
+    CHECK(grownCapacity(700, 701) == 1400);
+    Reassembler r;
+    std::string chunk(240, 'x');
+    size_t reallocs = 0, cap = 0;
+    uint16_t i = 0;
+    for (; (i + 1) * chunk.size() < 40000; i++) {
+      CHECK(add(r, frame(3, i, false, chunk)) == Reassembler::MORE);
+      if (r.text().capacity() != cap) { reallocs++; cap = r.text().capacity(); }
+    }
+    CHECK(reallocs <= 8);
+    CHECK(cap <= kMaxRequest);
+    CHECK(add(r, frame(3, i, true, "end")) == Reassembler::DONE);
+    CHECK(r.text().size() == i * chunk.size() + 3);
+    Reassembler full;
+    std::string big(kMaxRequest - 240 * 204, 'y');
+    for (uint16_t k = 0; k < 204; k++) CHECK(add(full, frame(4, k, false, chunk)) == Reassembler::MORE);
+    CHECK(add(full, frame(4, 204, true, big)) == Reassembler::DONE);
+    CHECK(full.text().size() == kMaxRequest);
+  }
+
+  {
+    using namespace blepolicy;
+    CHECK(admitPhone(false, false, false) == Admit::ACCEPT);
+    CHECK(admitPhone(true, false, false) == Admit::REFUSE_BUSY);
+    CHECK(admitPhone(true, true, false) == Admit::REPLACE_HELD);
+    CHECK(admitPhone(false, false, true) == Admit::DROP_REFUSED);
+    CHECK(admitPhone(true, true, true) == Admit::DROP_REFUSED);
+    CHECK(admitPhone(true, false, true) == Admit::DROP_REFUSED);
+    CHECK(!refusedRecently(false, 100, 100));
+    CHECK(refusedRecently(true, 100, 100));
+    CHECK(refusedRecently(true, 100 + kRefusedRedialMs - 1, 100));
+    CHECK(!refusedRecently(true, 100 + kRefusedRedialMs, 100));
+    CHECK(refusedRecently(true, 10, 0xFFFFFF00u));
+    CHECK(kRefusedRedialMs == 60000);
+  }
+
+  {
+    using namespace blebonds;
+    uint8_t a[6] = {0};
+    CHECK(parseAddrText("aa:bb:cc:dd:ee:0f", a));
+    const uint8_t want[6] = {0x0f, 0xee, 0xdd, 0xcc, 0xbb, 0xaa};
+    CHECK(sameAddr(a, want));
+    CHECK(parseAddrText("AA:BB:CC:DD:EE:0F", a) && sameAddr(a, want));
+    uint8_t keep[6] = {1, 2, 3, 4, 5, 6}, b[6] = {1, 2, 3, 4, 5, 6};
+    CHECK(!parseAddrText("", b));
+    CHECK(!parseAddrText(nullptr, b));
+    CHECK(!parseAddrText("aa:bb:cc:dd:ee", b));
+    CHECK(!parseAddrText("aa:bb:cc:dd:ee:0f:", b));
+    CHECK(!parseAddrText("aa:bb:cc:dd:ee:0g", b));
+    CHECK(!parseAddrText("aa-bb-cc-dd-ee-0f", b));
+    CHECK(!parseAddrText("a:bb:cc:dd:ee:0f0", b));
+    CHECK(sameAddr(b, keep));
+
+    Ring<int, 4> ring;
+    int v;
+    CHECK(!ring.pop(v));
+    for (int k = 1; k <= 3; k++) ring.push(k);
+    CHECK(ring.pop(v) && v == 1);
+    for (int k = 4; k <= 7; k++) ring.push(k);
+    CHECK(ring.takeLost() == 2);
+    CHECK(ring.takeLost() == 0);
+    CHECK(ring.pop(v) && v == 4);
+    CHECK(ring.pop(v) && v == 5);
+    CHECK(ring.pop(v) && v == 6);
+    CHECK(ring.pop(v) && v == 7);
+    CHECK(!ring.pop(v));
+  }
+
   if (fails) { printf("%d failed\n", fails); return 1; }
   printf("all passed\n");
   return 0;

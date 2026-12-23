@@ -36,6 +36,8 @@ float shotPressureTarget();
 
 // NAN when the pump is not chasing a pressure (bloom, flow/power/pause phases, stopped).
 float shotPumpPressureTarget();
+// Same value, safe to read from another task: leaves the manual trace's search hint alone.
+float livePumpPressureTarget();
 
 void profileShotStart(float cupWeight);
 bool profileShotStepUntilLastPhase(float cupWeight);

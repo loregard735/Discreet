@@ -115,9 +115,12 @@ float shotPressureTarget() {
   return acDetected && shotUsesProfileEngine() ? profilePump.pressureTarget() : (float)PressureTarget;
 }
 
-float shotPumpPressureTarget() {
+static float pumpPressureTarget(bool fromOtherTask) {
   if (!shotPumpRunning()) return NAN;
-  if (replayMode() == REPLAY_MANUAL) return replayTrace().targetAt(millis() - acDetectedTime);
+  if (replayMode() == REPLAY_MANUAL) {
+    uint32_t t = millis() - acDetectedTime;
+    return fromOtherTask ? replayTrace().peekTargetAt(t) : replayTrace().targetAt(t);
+  }
   if (runsManual()) return manualBar;
   if (runsProfile()) {
     int i = profileRunner.phase();
@@ -129,6 +132,10 @@ float shotPumpPressureTarget() {
   if (c.bloom > 0 && shotSeconds < c.preinfusion + c.bloom) return NAN;
   return (float)c.pressure;
 }
+
+float shotPumpPressureTarget() { return pumpPressureTarget(false); }
+
+float livePumpPressureTarget() { return pumpPressureTarget(true); }
 
 static prof::Sensors profileSensors(float cupWeight) {
   unsigned long now = millis();

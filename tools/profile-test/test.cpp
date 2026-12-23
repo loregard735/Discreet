@@ -289,6 +289,28 @@ static void manualTrace() {
   for (uint32_t i = 0; i < ManualTrace::MAX_POINTS; i++) CHECK(m.add(i * 10, 5));
   CHECK(!m.add(ManualTrace::MAX_POINTS * 10, 5));
   CHECK(near(m.targetAt(5555), 5));
+
+  static ManualTrace w, before;
+  w.clear();
+  for (uint32_t i = 0; i < 50; i++) CHECK(w.add(500 + i * 137 + (i % 3) * 40, (float)((i * 7) % 90) / 10.0f));
+  bool same = true;
+  for (uint32_t t = 0; t <= w.endMs() + 200; t += 13) {
+    float a = w.targetAt(t), b = w.peekTargetAt(t);
+    same = same && (isnan(a) ? isnan(b) : near(a, b));
+  }
+  CHECK(same);
+  CHECK(near(w.peekTargetAt(w.endMs()), w.targetAt(w.endMs())));
+  CHECK(near(w.peekTargetAt(0), w.targetAt(500)));
+  w.targetAt(3000);
+  memcpy((void *)&before, (const void *)&w, sizeof w);
+  w.peekTargetAt(100);
+  w.peekTargetAt(4000);
+  w.peekTargetAt(w.endMs());
+  CHECK(memcmp((const void *)&before, (const void *)&w, sizeof w) == 0);
+  w.clear();
+  CHECK(isnan(w.peekTargetAt(0)));
+  CHECK(w.add(100, 3));
+  CHECK(near(w.peekTargetAt(100), 3) && isnan(w.peekTargetAt(101)));
 }
 
 static void replayBody() {

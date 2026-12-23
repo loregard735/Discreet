@@ -37,6 +37,14 @@ inline void writeHeader(uint8_t out[4], const FrameHeader &h) {
   out[3] = (uint8_t)(seq >> 8);
 }
 
+constexpr size_t kMinRequestCapacity = 512;
+
+inline size_t grownCapacity(size_t capacity, size_t need) {
+  size_t c = capacity < kMinRequestCapacity ? kMinRequestCapacity : capacity;
+  while (c < need && c < kMaxRequest) c *= 2;
+  return c < kMaxRequest ? c : kMaxRequest;
+}
+
 class Reassembler {
  public:
   enum Result { MORE, DONE, ERROR };
@@ -65,7 +73,7 @@ class Reassembler {
     if (h.index != next_) { fail(h.id); return ERROR; }
     size_t n = len - kHeaderLen;
     if (text_.size() + n > kMaxRequest) { fail(h.id); return ERROR; }
-    if (text_.capacity() < text_.size() + n) text_.reserve(text_.size() + (n > 512 ? n : 512));
+    if (text_.capacity() < text_.size() + n) grow(text_.size() + n);
     text_.append((const char *)data + kHeaderLen, n);
     lastMs_ = nowMs;
     if (h.last) {
@@ -107,6 +115,14 @@ class Reassembler {
   }
 
  private:
+  // reserve() on a non-empty string may round up to twice the old capacity, past the cap.
+  void grow(size_t need) {
+    std::string t;
+    t.reserve(grownCapacity(text_.capacity(), need));
+    t.append(text_);
+    text_.swap(t);
+  }
+
   void fail(uint16_t id) {
     failed_ = true;
     failedId_ = id;
@@ -213,6 +229,8 @@ struct Live {
 };
 
 constexpr uint16_t kTempInvalid = 0x8000;
+
+inline float liveTempC(bool probeFault, float c) { return probeFault ? NAN : c; }
 
 namespace detail {
 inline long scaled(float v, float k, long lo, long hi) {

@@ -58,7 +58,7 @@ inline uint32_t scaleSearchStartMs(int bluetoothOnlyAfterS, uint32_t warmUpMs) {
   return switchMs < warmUpMs ? switchMs : warmUpMs;
 }
 
-enum class Link { KEEP, DROP_UNENCRYPTED, DROP_UNBONDED };
+enum class Link { KEEP, DROP_UNENCRYPTED, DROP_UNBONDED, DROP_REPLACED };
 
 inline Link linkVerdict(bool windowOpen, bool encrypted, bool bonded, uint32_t sinceConnectMs) {
   if (!encrypted) return sinceConnectMs >= kEncryptGraceMs ? Link::DROP_UNENCRYPTED : Link::KEEP;
@@ -77,6 +77,20 @@ inline bool liveDue(uint32_t nowMs, uint32_t lastMs, bool extracting) {
 
 inline bool refuseStore(bool phoneLink, bool windowOpen, bool keyRecord, bool alreadyRefused) {
   return phoneLink && (alreadyRefused || (keyRecord && !windowOpen));
+}
+
+constexpr uint32_t kRefusedRedialMs = 60000;
+
+inline bool refusedRecently(bool known, uint32_t nowMs, uint32_t refusedAtMs) {
+  return known && nowMs - refusedAtMs < kRefusedRedialMs;
+}
+
+enum class Admit { ACCEPT, REPLACE_HELD, REFUSE_BUSY, DROP_REFUSED };
+
+inline Admit admitPhone(bool held, bool samePhoneAsHeld, bool refusedRedial) {
+  if (refusedRedial) return Admit::DROP_REFUSED;
+  if (!held) return Admit::ACCEPT;
+  return samePhoneAsHeld ? Admit::REPLACE_HELD : Admit::REFUSE_BUSY;
 }
 
 inline bool canSendLive(int freeBlocks) { return freeBlocks >= kLiveReserveBlocks; }

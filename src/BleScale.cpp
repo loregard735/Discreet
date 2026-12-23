@@ -250,7 +250,9 @@ static void scaleCleanup() {
 }
 
 static void startScaleBle() {
-  Log.printf("Scale: starting search (%s)\n", scaleSearchRequested ? "asked on the web page" : "warm-up time over");
+  Log.printf("Scale: starting search (%s)\n", scaleSearchRequested             ? "asked on the web page"
+                                               : scaleSearchStartMs() < WIFI_ONLY_MS ? "Bluetooth switch time"
+                                                                                     : "warm-up time over");
   bleBegin();
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
@@ -272,7 +274,7 @@ void scaleTask(void* param) {
   bool readyBeeped = false;
   for (;;) {
     bleLogPending();
-    if (!readyBeeped && millis() >= scaleSearchStartMs()) {
+    if (!readyBeeped && millis() >= WIFI_ONLY_MS) {
       readyBeeped = true;
       Log.println("Warm-up time over");
       if (!acDetected) beepBuzzer(1, 150, 0);

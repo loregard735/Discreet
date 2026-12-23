@@ -36,6 +36,7 @@ bool bleIsScaleAddress(const NimBLEAddress& addr) {
 
 static const char* NVS_NS = "discreet";
 static const char* NVS_KEY = "scaleAddr";   // 7 bytes: type, then the address; all zero = none
+static const char* OLD_TYPE_KEY = "scaleAddrType";
 
 static NimBLEAddress fromBytes(uint8_t type, const uint8_t val[6]) {
   ble_addr_t a;
@@ -76,7 +77,19 @@ static void loadScaleAddress() {
   if (!prefs.begin(NVS_NS, false)) return;
   uint8_t rec[7] = {0};
   bool hasKey = prefs.isKey(NVS_KEY);
-  size_t n = hasKey ? prefs.getBytes(NVS_KEY, rec, sizeof rec) : 0;
+  size_t n = 0;
+  if (hasKey && prefs.getType(NVS_KEY) == PT_STR) {
+    String old = prefs.getString(NVS_KEY, "");
+    rec[0] = prefs.getUChar(OLD_TYPE_KEY, 0);
+    if (!blebonds::parseAddrText(old.c_str(), rec + 1)) memset(rec, 0, sizeof rec);
+    prefs.remove(NVS_KEY);
+    prefs.remove(OLD_TYPE_KEY);
+    prefs.putBytes(NVS_KEY, rec, sizeof rec);
+    n = sizeof rec;
+    Log.println("[ble] scale address migrated from the old text format");
+  } else if (hasKey) {
+    n = prefs.getBytes(NVS_KEY, rec, sizeof rec);
+  }
   prefs.end();
   if (!hasKey) {
     int bonds = NimBLEDevice::getNumBonds();
@@ -96,26 +109,32 @@ static void loadScaleAddress() {
 }
 
 // The store callback runs deep in pairing on the host task; it only records what it did.
+struct Eviction { bool none; uint8_t val[6]; uint8_t type; int rc; };
 static portMUX_TYPE evictMux = portMUX_INITIALIZER_UNLOCKED;
-static struct { bool pending; bool none; uint8_t val[6]; uint8_t type; int rc; } evicted;
+static blebonds::Ring<Eviction, 4> evictions;
 
 static void recordEviction(const ble_addr_t* a, int rc) {
+  Eviction e{};
+  e.none = !a;
+  if (a) { memcpy(e.val, a->val, 6); e.type = a->type; }
+  e.rc = rc;
   portENTER_CRITICAL(&evictMux);
-  evicted.pending = true;
-  evicted.none = !a;
-  if (a) { memcpy(evicted.val, a->val, 6); evicted.type = a->type; }
-  evicted.rc = rc;
+  evictions.push(e);
   portEXIT_CRITICAL(&evictMux);
 }
 
 void bleLogPending() {
-  portENTER_CRITICAL(&evictMux);
-  auto e = evicted;
-  evicted.pending = false;
-  portEXIT_CRITICAL(&evictMux);
-  if (!e.pending) return;
-  if (e.none) Log.println("[ble] bond store full, nothing but the scale to delete");
-  else Log.printf("[ble] bond store full, deleted %s (rc %d)\n", fromBytes(e.type, e.val).toString().c_str(), e.rc);
+  for (;;) {
+    Eviction e;
+    portENTER_CRITICAL(&evictMux);
+    bool got = evictions.pop(e);
+    unsigned lost = got ? 0 : evictions.takeLost();
+    portEXIT_CRITICAL(&evictMux);
+    if (lost) Log.printf("[ble] %u older bond-store message(s) not shown\n", lost);
+    if (!got) return;
+    if (e.none) Log.println("[ble] bond store full, nothing but the scale to delete");
+    else Log.printf("[ble] bond store full, deleted %s (rc %d)\n", fromBytes(e.type, e.val).toString().c_str(), e.rc);
+  }
 }
 
 const ble_addr_t* bleStorePeer(int objType, const ble_store_value* v) {

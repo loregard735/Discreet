@@ -9,7 +9,9 @@
 // bleBegin() registers it, before any scan or connection makes the GATT table immutable.
 void bleLinkRegister();
 
-void bleLinkBegin();
+// Starts the ble task and waits for its first advertising attempt; false if the phone
+// cannot reach the board over Bluetooth yet (the task keeps retrying advertising).
+bool bleLinkBegin();
 
 TaskHandle_t bleLinkTaskHandle();
 

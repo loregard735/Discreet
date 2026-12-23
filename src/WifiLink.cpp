@@ -28,6 +28,7 @@ static unsigned long lastTry = 0;
 static volatile bool wifiClosed = false;
 static volatile bool extendRequested = false;
 static volatile bool phoneStarted = false;
+static volatile bool switchFailed = false;
 static volatile uint32_t reopenedAtMs = 0;
 static const unsigned long MDNS_ANNOUNCE_MS = MDNS_TTL_S * 1000UL / 4;
 static const unsigned long BEACON_MS = 2000;
@@ -77,7 +78,7 @@ void startMDNS() {
 }
 
 static bool nobodyConnected() {
-  return !acDetected && millis() - lastPagePollAt >= PAGE_GONE_MS;
+  return !acDetected && millis() - lastWifiPagePollAt >= PAGE_GONE_MS;
 }
 
 void wifiKeepAlive() {
@@ -150,7 +151,7 @@ static uint32_t wifiLeftMs(uint32_t now) {
 }
 
 long wifiOffInS() {
-  if (!bluetoothOnlyEnabled() || wifiClosed) return kWifiOffNever;
+  if (!bluetoothOnlyEnabled() || wifiClosed || switchFailed) return kWifiOffNever;
   return wifiLeftMs(millis()) / 1000;
 }
 
@@ -176,6 +177,8 @@ static void wifiClose() {
   WiFi.mode(WIFI_OFF);
 }
 
+static void markPhoneStartedSoWifiRequestsAreKept() { phoneStarted = true; }
+
 void wifiWindowLoop() {
   if (!bluetoothOnlyEnabled()) return;
   uint32_t now = millis();
@@ -186,15 +189,21 @@ void wifiWindowLoop() {
     if (wifiClosed) wifiReopen(now);
     return;
   }
-  if (wifiClosed || otaActive || wifiLeftMs(now) > 0) return;
+  if (wifiClosed || switchFailed || otaActive || wifiLeftMs(now) > 0) return;
   if (phoneStarted) {
     Log.println("[wifi] Wi-Fi time over, Wi-Fi off");
     wifiClose();
     return;
   }
+  bleBegin();
+  markPhoneStartedSoWifiRequestsAreKept();
+  if (!bleLinkBegin()) {
+    phoneStarted = false;
+    switchFailed = true;
+    Log.printf("[wifi] %d s after power-on: Bluetooth for the phone did not start, Wi-Fi stays on\n",
+               bluetoothOnlyAfterS);
+    return;
+  }
   Log.printf("[wifi] %d s after power-on: Wi-Fi off, Bluetooth for the phone on\n", bluetoothOnlyAfterS);
   wifiClose();
-  bleBegin();
-  bleLinkBegin();
-  phoneStarted = true;
 }
