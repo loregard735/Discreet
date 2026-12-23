@@ -9,6 +9,7 @@
 class WebLog : public Print {
 public:
   static const size_t SIZE = 8192;   // bytes of history kept in RAM
+  static const size_t MAX_READ = 2048;
 
   size_t write(uint8_t c) override { return write(&c, 1); }
 
@@ -21,11 +22,11 @@ public:
     return n;
   }
 
-  // Bytes written since `from` (a value of `head` the caller got earlier).
-  // Copies at most SIZE bytes; `dropped` says how many older ones were overwritten.
-  // Returns the new head, to pass back as `from` next time.
+  // Bytes written since `from` (the value the previous call returned).
+  // Copies at most MAX_READ bytes; `dropped` says how many older ones were overwritten.
+  // Returns the end of what was copied, to pass back as `from` next time.
   uint32_t readSince(uint32_t from, std::string &out, uint32_t &dropped) {
-    out.resize(SIZE);
+    out.resize(MAX_READ);
 
     portENTER_CRITICAL(&mux);
     uint32_t h = head;
@@ -34,11 +35,12 @@ public:
     dropped = from < oldest ? oldest - from : 0;
     uint32_t start = from < oldest ? oldest : from;
     size_t len = h - start;
+    if (len > MAX_READ) len = MAX_READ;
     for (size_t i = 0; i < len; i++) out[i] = buf[(start + i) % SIZE];
     portEXIT_CRITICAL(&mux);
 
     out.resize(len);
-    return h;
+    return start + len;
   }
 
 private:

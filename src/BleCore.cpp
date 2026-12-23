@@ -229,6 +229,9 @@ static bool beginOnce() {
   }
   NimBLEDevice::setMTU(247);
   NimBLEDevice::setSecurityAuth(true, false, true);
+  // The machine always advertises its public address. A phone that also holds its identity key
+  // expects a private address from it and can stop seeing it once bonded.
+  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
   loadScaleAddress();
   if (bluetoothOnlyEnabled()) bleLinkRegister();

@@ -256,11 +256,11 @@ static bool startScaleBle() {
   if (!bleBegin()) return false;
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
-  const uint16_t listenAllTheTimeMs = 100;
-  scan->setInterval(listenAllTheTimeMs);
-  scan->setWindow(listenAllTheTimeMs);
+  const uint16_t scanIntervalMs = 100;
+  const uint16_t windowSharedWithPhoneMs = 30;
+  scan->setInterval(scanIntervalMs);
+  scan->setWindow(bluetoothOnlyEnabled() ? windowSharedWithPhoneMs : scanIntervalMs);
   scan->setActiveScan(true);
-  // The ESP32 boots 10-40 min before the scale is switched on, so it scans the whole time.
   // Duplicate filter off: otherwise each address is reported once per scan, and an
   // advert seen while busy (or the scale's "global" advert before the connectable
   // one) would hide every later one. Max results 0: report, don't keep a list that
@@ -282,7 +282,7 @@ void scaleTask(void* param) {
     }
     if (!scaleBleStarted) {
       tareRequested = false;
-      if (bleFailed() || !bleScaleOn || inSteamMode() || (millis() < scaleSearchStartMs() && !scaleSearchRequested)) {
+      if (bleFailed() || !bleScaleOn || inSteamMode() || bluetoothSwitchInProgress() || (millis() < scaleSearchStartMs() && !scaleSearchRequested)) {
         vTaskDelay(pdMS_TO_TICKS(200));
         continue;
       }
@@ -309,6 +309,13 @@ void scaleTask(void* param) {
       }
       delete dev;
       scaleTarget = nullptr;
+    }
+    else if (wifiOpenAfterSwitch()) {
+      // The scan allocates on every advert; with Wi-Fi also on, a failed allocation reboots the board.
+      if (NimBLEDevice::getScan()->isScanning()) {
+        NimBLEDevice::getScan()->stop();
+        Log.println("Scale: Wi-Fi on, search paused");
+      }
     }
     else if (inSteamMode()) {
       if (NimBLEDevice::getScan()->isScanning()) {

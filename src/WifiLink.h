@@ -23,5 +23,9 @@ void requestWifiExtend();
 
 bool wifiWindowClosed();
 
+bool bluetoothSwitchInProgress();
+
+bool wifiOpenAfterSwitch();
+
 constexpr long kWifiOffNever = -1;
 long wifiOffInS();

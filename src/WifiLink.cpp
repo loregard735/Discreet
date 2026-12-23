@@ -139,6 +139,12 @@ unsigned long scaleSearchStartMs() { return blepolicy::scaleSearchStartMs(blueto
 
 bool wifiWindowClosed() { return wifiClosed; }
 
+bool bluetoothSwitchInProgress() {
+  return bluetoothOnlyEnabled() && millis() >= bluetoothSwitchMs() && !phoneStarted && !switchFailed;
+}
+
+bool wifiOpenAfterSwitch() { return (phoneStarted || switchFailed) && !wifiClosed; }
+
 void requestWifiExtend() { extendRequested = true; }
 
 static uint32_t wifiLeftMs(uint32_t now) {
@@ -156,7 +162,6 @@ long wifiOffInS() {
 static void resetWifiRetryTimer(uint32_t now) { lastTry = now; }
 
 static void wifiReopen(uint32_t now) {
-  Log.printf("[wifi] Wi-Fi on for %lu s\n", WIFI_ONLY_MS / 1000);
   wifiUp = false;
   resetWifiRetryTimer(now);
   WiFi.setSleep(true);   // mode() applies it; Bluetooth needs it
@@ -188,7 +193,10 @@ void wifiWindowLoop() {
   if (extendRequested && phoneStarted) {
     extendRequested = false;
     reopenedAtMs = now;
-    if (wifiClosed) wifiReopen(now);
+    if (wifiClosed) {
+      Log.printf("[wifi] Wi-Fi on for %lu s\n", WIFI_ONLY_MS / 1000);
+      wifiReopen(now);
+    }
     return;
   }
   if (wifiClosed || switchFailed || otaActive || wifiLeftMs(now) > 0) return;
@@ -197,13 +205,15 @@ void wifiWindowLoop() {
     wifiClose();
     return;
   }
+  // Wi-Fi and Bluetooth do not fit in RAM together while the phone link is being created.
+  wifiClose();
   if (!bleBegin() || !bleLinkBegin()) {
+    wifiReopen(now);
     switchFailed = true;
-    Log.printf("[wifi] %d s after power-on: Bluetooth for the phone is not up, Wi-Fi stays on until it is\n",
+    Log.printf("[wifi] %d s after power-on: Bluetooth for the phone is not up, Wi-Fi back on until it is\n",
                bluetoothOnlyAfterS);
     return;
   }
   phoneStarted = true;
   Log.printf("[wifi] %d s after power-on: Wi-Fi off, Bluetooth for the phone on\n", bluetoothOnlyAfterS);
-  wifiClose();
 }
