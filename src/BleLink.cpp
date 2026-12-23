@@ -31,6 +31,8 @@
 #include "WebLog.h"
 #include "WifiLink.h"
 
+bool blePhone = false;
+
 static std::atomic<uint16_t> changes{0};
 
 void bumpChangeCounter() { changes.fetch_add(1, std::memory_order_relaxed); }
@@ -58,6 +60,7 @@ const uint32_t GIVE_UP_MS = 2000;
 const uint32_t IDLE_WAIT_MS = 500;
 const uint32_t LOG_EVERY_MS = 5000;
 const uint32_t ADV_CHECK_MS = 1000;
+const uint32_t DROP_RETRY_MS = 3000;
 const int MAX_PEERS = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
 const size_t LIVE_LEN = 24;
 
@@ -264,8 +267,11 @@ int (*configStoreWrite)(int, const union ble_store_value *) = nullptr;
 // Wraps the store's write: the only point where a new bond becomes permanent. The host
 // asks no one before answering a pairing request, and ble_hs_cfg.sm_bonding is global,
 // so turning it off would also stop a new scale from bonding.
-// Runs on the host task with the host mutex held; that mutex is recursive, so
-// ble_gap_conn_find (which takes it again) is safe here.
+// Runs on the host task with the host mutex held; ble_gap_conn_find takes it again, which
+// the recursive mutex allows but BLE_HS_DEBUG asserts against.
+#if MYNEWT_VAL(BLE_HS_DEBUG)
+#error "guardedStoreWrite nests the host lock (ble_gap_conn_find)"
+#endif
 int guardedStoreWrite(int type, const union ble_store_value *val) {
   const ble_addr_t *peer = bleStorePeer(type, val);
   uint16_t handles[MAX_PEERS];
@@ -406,7 +412,7 @@ void buildLive(uint8_t out[LIVE_LEN]) {
   }
   bool profileShown = replayMode() == REPLAY_PROFILE || profileOn;
   l.phase = shot && profileShown ? profileRunner.phase() : -1;
-  l.pumpPower = blepolicy::pumpPercent(pumppower);
+  l.pumpPower = l.pumpRunning ? (int)lroundf(prof::PumpCtl::dimmerToPower(pumppower)) : 0;
   l.manualBar = manualBar;
   l.scaleBattery = scale ? scaleBattery : -1;
   l.wifiSecondsLeft = wifiOffInS();
@@ -438,13 +444,14 @@ class Link {
   struct Conn {
     bleproto::Reassembler r;
     Stamp who;
-    uint32_t liveMs = 0;
+    uint32_t liveMs = 0, dropFailedMs = 0;
     bool dropping = false;
 
     void restart(Stamp s) {
       r.reset();
       who = s;
       liveMs = 0;
+      dropFailedMs = 0;
       dropping = false;
     }
   };
@@ -468,12 +475,18 @@ class Link {
   void police(Conn &c, uint32_t now, bool window) {
     PeerState p;
     if (c.dropping || !peers.currentForBleTask(c.who, p)) return;
+    if (c.dropFailedMs && now - c.dropFailedMs < DROP_RETRY_MS) return;
     blepolicy::Link v = blepolicy::linkVerdict(window, p.encrypted, p.bonded && !p.refused,
                                                blepolicy::elapsedSince(millis(), p.connectedMs));
     if (v == blepolicy::Link::KEEP) return;
-    c.dropping = true;
-    NimBLEDevice::getServer()->disconnect(p.handle);
     uint32_t before;
+    if (!NimBLEDevice::getServer()->disconnect(p.handle)) {
+      c.dropFailedMs = now ? now : 1;
+      if (dropFailLog_.pass(now, before))
+        Log.printf("[ble] could not drop a link, retrying (+%u not shown)\n", (unsigned)before);
+      return;
+    }
+    c.dropping = true;
     if (p.refused) {
       if (refusedLog_.pass(now, before))
         Log.printf("[ble] pairing refused after the boot window, link dropped (+%u not shown)\n", (unsigned)before);
@@ -682,19 +695,17 @@ class Link {
     while (ch.ready()) {
       size_t n = ch.next(buf_, sizeof(buf_));
       if (n == 0 || !notify(who, n)) return false;
-      live(millis());
     }
     return !ch.error();
   }
 
-  // The mbuf pool is shared with the scale client, ATT write responses and the live packet:
-  // a response stream never takes the last few blocks.
   bool notify(Stamp who, size_t n) {
     uint32_t start = millis();
     for (;;) {
+      live(millis());
       uint16_t handle, mtu;
       if (!peers.currentForBleTask(who, handle, mtu)) return false;
-      if (os_msys_num_free() >= blepolicy::kResponseReserveBlocks && responseChr->notify(buf_, n, handle)) return true;
+      if (blepolicy::canSendResponse(os_msys_num_free()) && responseChr->notify(buf_, n, handle)) return true;
       if (millis() - start >= GIVE_UP_MS) return false;
       vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
     }
@@ -730,7 +741,7 @@ class Link {
   uint8_t buf_[bleproto::kHeaderLen + MAX_FRAME];
   uint32_t abandonedCount_ = 0, abandonLogMs_ = 0, reportedFrames_ = 0, reportedEvents_ = 0, dropLogMs_ = 0;
   uint32_t reportedPhones_ = 0, liveSkipped_ = 0, advCheckMs_ = 0, waitMs_ = IDLE_WAIT_MS;
-  Gate refusedLog_, dropLog_;
+  Gate refusedLog_, dropLog_, dropFailLog_;
 };
 
 void bleTask(void *) {

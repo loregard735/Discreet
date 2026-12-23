@@ -144,6 +144,7 @@ static Response handleSaveConfig(const Request &req) {
     if (!merged.is<JsonObject>()) merged.to<JsonObject>();
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
     merged.remove("profile");
+    if (!merged["blePhone"].is<bool>()) merged["blePhone"] = blePhone;
     if (merged.overflowed()) return text(500, "Config too large");
 
     File out = SD.open("/config.tmp", FILE_WRITE);
@@ -178,7 +179,14 @@ static Response handleSaveConfig(const Request &req) {
   if (!applied) return busy();
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
-  return text(200, fixed ? "Saved (some values reset to defaults)" : "Saved");
+  String reply = fixed ? "Saved (some values reset to defaults)" : "Saved";
+  bool phone = merged["blePhone"] | false;
+  if (phone != blePhone) {
+    Log.printf("[cfg] Bluetooth for the phone %s after the next power-up\n", phone ? "on" : "off");
+    reply += phone ? "; Bluetooth for the phone turns on after a restart"
+                   : "; Bluetooth for the phone turns off after a restart";
+  }
+  return text(200, reply);
 }
 
 static Response handleApplyTheme(const Request &req) {
@@ -441,6 +449,7 @@ static Response handleSaveProfile(const Request &req) {
   if (err.length()) return text(400, err);
   const char *id = o["id"];
   Log.printf("[profile] %s saved\n", id);
+  bumpChangeCounter();
   if (strcmp(id, active)) return text(200, "OK");
   std::unique_ptr<prof::Profile> p(new prof::Profile);
   String loadErr = profstore::load(id, *p);
@@ -461,6 +470,7 @@ static Response handleDeleteProfile(const Request &req) {
   if (!profstore::validId(id.c_str())) return text(400, "Invalid id");
   if (!profstore::remove(id.c_str())) return text(404, "Profile not found");
   Log.printf("[profile] %s deleted\n", id.c_str());
+  bumpChangeCounter();
   return inLoop([&] {
     if (profileOn && id == activeProfileId) {
       selectProfile("");

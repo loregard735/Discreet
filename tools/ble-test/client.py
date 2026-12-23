@@ -14,6 +14,7 @@ MAX_REQUEST = 49152
 HEADER_LEN = 4
 LAST_BIT = 0x8000
 LIVE_LEN = 24
+TEMP_INVALID = -32768
 
 FLAGS = ["extracting", "pumpRunning", "steam", "manual", "scaleWeightValid",
          "profileActive", "replayArmed", "wifiConnected"]
@@ -61,8 +62,8 @@ def decode_live(data):
         "version": ver,
         "flags": [n for i, n in enumerate(FLAGS) if flags & (1 << i)],
         "changeCounter": counter,
-        "tempC": temp / 10,
-        "targetTempC": target_temp / 10,
+        "tempC": None if temp == TEMP_INVALID else temp / 10,
+        "targetTempC": None if target_temp == TEMP_INVALID else target_temp / 10,
         "pressureBar": pressure / 100,
         "targetPressureBar": None if target_pressure == 0xFFFF else target_pressure / 100,
         "weightG": weight / 10,
@@ -73,6 +74,24 @@ def decode_live(data):
         "scaleBattery": None if battery == 255 else battery,
         "wifiOffInS": None if wifi_left == 0xFFFF else wifi_left,
     }
+
+
+class LiveStats:
+    def __init__(self):
+        self.times = []
+
+    def add(self, t):
+        rate = 1 / (t - self.times[-1]) if self.times and t > self.times[-1] else None
+        self.times.append(t)
+        return rate
+
+    def summary(self):
+        n = len(self.times)
+        if n < 2:
+            return f"live: {n} packet(s)"
+        span = self.times[-1] - self.times[0]
+        gap = max(b - a for a, b in zip(self.times, self.times[1:]))
+        return f"live: {n} packets in {span:.2f} s, {(n - 1) / span:.1f} Hz, longest gap {gap * 1000:.0f} ms"
 
 
 class Assembler:
@@ -132,10 +151,20 @@ def selftest():
     assert d["pressureBar"] == 8.99 and d["targetPressureBar"] == 9.0 and d["weightG"] == -12.3
     assert d["extractionMs"] == 0x01020304 and d["phase"] == 3 and d["pumpPower"] == 55
     assert d["manualBar"] == 6.5 and d["scaleBattery"] == 87 and d["wifiOffInS"] == 599
-    none = decode_live(bytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0,
-                              0xFF, 0, 0, 255, 0xFF, 0xFF]))
+    idle = bytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 255, 0xFF, 0xFF])
+    none = decode_live(idle)
     assert none["targetPressureBar"] is None and none["phase"] is None
     assert none["scaleBattery"] is None and none["wifiOffInS"] is None
+    assert none["tempC"] == 0 and none["targetTempC"] == 0
+    fault = bytearray(idle)
+    fault[4:8] = bytes([0x00, 0x80, 0x00, 0x80])
+    fault = decode_live(bytes(fault))
+    assert fault["tempC"] is None and fault["targetTempC"] is None
+
+    st = LiveStats()
+    assert st.add(10.0) is None and st.add(10.2) == 1 / (10.2 - 10.0) and st.add(10.6) is not None
+    assert st.summary().startswith("live: 3 packets in 0.60 s, 3.3 Hz, longest gap 400 ms"), st.summary()
+    assert LiveStats().summary() == "live: 0 packet(s)"
     print("selftest ok")
 
 
@@ -162,12 +191,18 @@ async def connect(bleak, address):
     return client, mtu
 
 
+def current_mtu(client, fallback):
+    return getattr(client, "mtu_size", None) or fallback
+
+
 async def do_request(client, mtu, req_id, method, path, body, timeout):
     asm = Assembler()
     loop = asyncio.get_running_loop()
     result = loop.create_future()
+    last = [time.monotonic()]
 
     def on_response(_, data):
+        last[0] = time.monotonic()
         if result.done():
             return
         try:
@@ -180,10 +215,17 @@ async def do_request(client, mtu, req_id, method, path, body, timeout):
 
     await client.start_notify(RESPONSE, on_response)
     try:
+        mtu = current_mtu(client, mtu)
         payload = max(20, (mtu or 23) - 3) - HEADER_LEN
         for frame in encode_request(req_id, method, path, body, payload):
             await client.write_gatt_char(REQUEST, frame, response=True)
-        raw = await asyncio.wait_for(result, timeout)
+        last[0] = time.monotonic()
+        while not result.done():
+            left = timeout - (time.monotonic() - last[0])
+            if left <= 0:
+                raise asyncio.TimeoutError(f"no response frame for {timeout} s")
+            await asyncio.wait({result}, timeout=left)
+        raw = result.result()
     finally:
         await client.stop_notify(RESPONSE)
     return parse_response(raw)
@@ -193,9 +235,18 @@ async def cmd_req(args, method, path, body_file):
     bleak = load_bleak()
     body = open(body_file, "rb").read() if body_file else b""
     client, mtu = await connect(bleak, args.address)
+    stats = LiveStats() if getattr(args, "live", False) else None
     try:
+        if stats:
+            def on_live(_, data):
+                rate = stats.add(time.monotonic())
+                hz = f"{rate:5.1f} Hz" if rate else "    - Hz"
+                print("live", hz, decode_live(bytes(data)), file=sys.stderr, flush=True)
+            await client.start_notify(LIVE, on_live)
         status, ctype, headers, body = await do_request(client, mtu, 1, method, path, body, args.timeout)
     finally:
+        if stats:
+            print(stats.summary(), file=sys.stderr)
         await client.disconnect()
     print(f"status {status}\ntype {ctype}", file=sys.stderr)
     for n, v in headers:
@@ -231,13 +282,14 @@ async def cmd_live(args):
 def main():
     p = argparse.ArgumentParser(description="Discreet Bluetooth test client")
     p.add_argument("--address", help="device address; skips scanning")
-    p.add_argument("--timeout", type=float, default=10, help="seconds to wait for a response or packet")
+    p.add_argument("--timeout", type=float, default=10, help="seconds to wait for each response frame or packet")
     p.add_argument("-o", "--output", help="write the response body to this file")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("req")
     r.add_argument("method")
     r.add_argument("path")
     r.add_argument("body_file", nargs="?")
+    r.add_argument("--live", action="store_true", help="also subscribe to the live packet; print it to stderr")
     lv = sub.add_parser("live")
     lv.add_argument("--count", type=int)
     sub.add_parser("wifi")

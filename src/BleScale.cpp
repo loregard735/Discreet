@@ -251,6 +251,7 @@ static void scaleCleanup() {
 
 static void startScaleBle() {
   Log.printf("Scale: starting search (%s)\n", scaleSearchRequested ? "asked on the web page" : "Wi-Fi-only time over");
+  bleBegin();
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
   const uint16_t listenAllTheTimeMs = 100;

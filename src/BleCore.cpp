@@ -8,7 +8,7 @@
 #include "BleBonds.h"
 #include "WebLog.h"
 
-static bool started = false;
+static volatile bool started = false;
 static portMUX_TYPE scaleMux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t scaleVal[6];
 static uint8_t scaleType = 0;

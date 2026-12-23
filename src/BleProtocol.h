@@ -212,6 +212,8 @@ struct Live {
   long wifiSecondsLeft = -1;
 };
 
+constexpr uint16_t kTempInvalid = 0x8000;
+
 namespace detail {
 inline long scaled(float v, float k, long lo, long hi) {
   if (std::isnan(v)) return 0;
@@ -221,6 +223,9 @@ inline long scaled(float v, float k, long lo, long hi) {
   return lroundf(x);
 }
 inline void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xFF); p[1] = (uint8_t)(v >> 8); }
+inline uint16_t temp10(float v) {
+  return std::isnan(v) ? kTempInvalid : (uint16_t)(int16_t)scaled(v, 10, -32767, 32767);
+}
 }  // namespace detail
 
 inline size_t encodeLive(const Live &l, uint8_t out[24]) {
@@ -230,8 +235,8 @@ inline size_t encodeLive(const Live &l, uint8_t out[24]) {
                      (l.manual ? 0x08 : 0) | (l.scaleWeightValid ? 0x10 : 0) | (l.profileActive ? 0x20 : 0) |
                      (l.replayArmed ? 0x40 : 0) | (l.wifiConnected ? 0x80 : 0));
   put16(out + 2, l.changeCounter);
-  put16(out + 4, (uint16_t)(int16_t)scaled(l.tempC, 10, -32768, 32767));
-  put16(out + 6, (uint16_t)(int16_t)scaled(l.targetTempC, 10, -32768, 32767));
+  put16(out + 4, temp10(l.tempC));
+  put16(out + 6, temp10(l.targetTempC));
   put16(out + 8, (uint16_t)scaled(l.pressureBar, 100, 0, 65535));
   put16(out + 10, std::isnan(l.targetPressureBar) || l.targetPressureBar < 0
                       ? (uint16_t)0xFFFF

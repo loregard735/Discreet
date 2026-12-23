@@ -9,8 +9,8 @@ namespace blepolicy {
 constexpr uint32_t kEncryptGraceMs = 30000;
 constexpr uint32_t kLiveIdleMs = 200;
 constexpr uint32_t kLiveShotMs = 50;
-constexpr int kResponseReserveBlocks = 4;
-constexpr int kLiveReserveBlocks = kResponseReserveBlocks + 2;
+constexpr int kLiveReserveBlocks = 4;
+constexpr int kResponseReserveBlocks = kLiveReserveBlocks + 2;
 
 inline uint32_t elapsedSince(uint32_t nowMs, uint32_t thenMs) {
   int32_t d = (int32_t)(nowMs - thenMs);
@@ -55,10 +55,6 @@ inline bool refuseStore(bool phoneLink, bool windowOpen, bool keyRecord, bool al
 
 inline bool canSendLive(int freeBlocks) { return freeBlocks >= kLiveReserveBlocks; }
 
-inline int pumpPercent(int dimmerPower) {
-  if (dimmerPower <= 0) return 0;
-  if (dimmerPower >= 255) return 100;
-  return (dimmerPower * 100 + 127) / 255;
-}
+inline bool canSendResponse(int freeBlocks) { return freeBlocks >= kResponseReserveBlocks; }
 
 }

@@ -29,13 +29,13 @@ void setup() {
 
   loadSDConfig();
   startWiFi();
-  bleBegin();
+  if (blePhone) bleBegin();
 
   // Start SD card again after Wifi (having SD running and starting wifi breaks the SD card)
   startSD();
   storageBegin();
   profilesBegin();
-  bleLinkBegin();
+  if (blePhone) bleLinkBegin();
 
   otaBegin();
 

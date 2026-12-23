@@ -233,12 +233,15 @@ Para voltar a ter Wi-Fi, desligue e ligue a máquina, ou peça `/wifi?on=1` por 
 
 ## Bluetooth
 
-A máquina aparece por Bluetooth com o nome `Discreet`. Pelo celular (ou pelo cliente de teste do PC) dá para fazer as mesmas requisições do HTTP (`/getValues`, `/profiles`, `/logData`…) e receber um pacote ao vivo com temperatura, pressão, peso e estado da extração. A balança continua sendo tratada como antes; o Bluetooth do celular convive com ela.
+Com o Bluetooth do celular ligado, a máquina aparece por Bluetooth com o nome `Discreet`. Pelo celular (ou pelo cliente de teste do PC) dá para fazer as mesmas requisições do HTTP (`/getValues`, `/profiles`, `/logData`…) e receber um pacote ao vivo com temperatura, pressão, peso e estado da extração. A balança continua sendo tratada como antes; o Bluetooth do celular convive com ela.
 
+- **Desligado por padrão.** Sem `"blePhone": true` no `config.json`, a máquina se comporta como antes: o Bluetooth só liga para procurar a balança (depois dos 10 minutos, ou pelo botão de busca da página) e o Wi-Fi fica sem economia de energia até lá. Para ligar, envie `POST /saveConfig` só com `{"blePhone": true}` (as outras chaves ficam como estavam) e desligue e ligue a máquina; a mudança só vale depois de religar. `{"blePhone": false}` desliga do mesmo jeito.
+- **Wi-Fi mais lento de achar.** Com `blePhone` ligado, o Wi-Fi fica em economia de energia (modem sleep) desde o boot, porque o Bluetooth exige isso. A placa responde menos a broadcasts, então o celular ou o roteador podem demorar mais para achá-la pela rede.
 - **Pareamento só nos primeiros 10 minutos.** Depois de ligar a máquina, o celular pode parear durante 10 minutos. Passou disso, celulares novos são recusados e desconectados. Um celular que já pareou continua conectando normalmente depois da janela.
 - **Para parear de novo** (celular novo, ou um que perdeu o pareamento, por exemplo depois de "esquecer dispositivo"): desligue e ligue a máquina e pareie nos 10 minutos seguintes. Se o celular guardou um pareamento antigo, esqueça o `Discreet` nas configurações de Bluetooth antes.
-- **Um celular por vez.** Uma segunda conexão é desconectada; o anúncio volta quando o primeiro celular sai. Uma conexão sem criptografia é derrubada depois de 30 s.
-- **Wi-Fi para OTA.** Com `wifiWindowOnly` ligado e o Wi-Fi já desligado, `GET /wifi?on=1` por Bluetooth religa o Wi-Fi por mais 10 minutos e responde `{"wifiOffInS": 600}` (`-1` se a opção não está ligada). Pelo HTTP essa rota responde 403.
+- **Três pareamentos guardados:** a balança e dois celulares. Um terceiro celular que pareia apaga o celular mais antigo; a balança nunca é apagada.
+- **Um celular por vez.** Enquanto um celular está conectado a máquina para de anunciar, então um segundo celular normalmente nem a vê; se conseguir conectar, é desconectado. O anúncio volta quando o primeiro celular sai. Uma conexão sem criptografia é derrubada depois de 30 s.
+- **Wi-Fi para OTA.** Com `wifiWindowOnly` ligado e o Wi-Fi já desligado, `GET /wifi?on=1` por Bluetooth religa o Wi-Fi por mais 10 minutos e responde `{"wifiOffInS": 600}` (`-1` se a opção não está ligada). Pelo HTTP essa rota responde 403. Isso não reabre o pareamento: só o boot abre os 10 minutos de pareamento.
 
 ### Cliente de teste no PC
 
@@ -250,12 +253,13 @@ python3 tools/ble-test/client.py req GET /getValues
 python3 tools/ble-test/client.py req GET /logData                  # status, tipo e cabeçalhos no stderr
 python3 tools/ble-test/client.py -o perfil.json req GET /profiles
 python3 tools/ble-test/client.py req POST /saveConfig corpo.json
+python3 tools/ble-test/client.py req --live GET /logData         # ao vivo no stderr durante a resposta, com taxa e maior intervalo
 python3 tools/ble-test/client.py live --count 50                # pacotes decodificados, com taxa em Hz
 python3 tools/ble-test/client.py wifi                           # /wifi?on=1
 python3 tools/ble-test/client.py --address AA:BB:CC:DD:EE:FF req GET /getValues
 ```
 
-O `req` escreve o corpo da resposta no stdout (ou em `-o arquivo`) e imprime o status, o tipo, os cabeçalhos e o MTU negociado no stderr. O primeiro pareamento acontece na primeira escrita; faça isso dentro dos 10 minutos.
+O `req` escreve o corpo da resposta no stdout (ou em `-o arquivo`) e imprime o status, o tipo, os cabeçalhos e o MTU negociado no stderr. O `--timeout` (10 s) conta a partir do último pedaço recebido, então respostas longas não estouram. O primeiro pareamento acontece na primeira escrita; faça isso dentro dos 10 minutos.
 
 ### Protocolo
 
@@ -263,7 +267,7 @@ Para quem for escrever o app. A fonte de verdade é `src/BleProtocol.h` (quadros
 
 - **UUIDs.** Serviço `d15c0001-7e57-4b1d-9a3c-5e2f8a6b4c01`. Características com o mesmo sufixo: requisição `d15c0002-…` (escrita), resposta `d15c0003-…` (notify, criptografada), ao vivo `d15c0004-…` (notify, criptografada).
 - **Quadro.** Cabeçalho de 4 bytes little-endian: `id` (u16) e `seq` (u16, bit 15 = último pedaço, bits 0–14 = índice do pedaço, começando em 0), depois o pedaço do texto. Os pedaços vão em ordem; pedaço fora de ordem, `id` novo no meio de outra requisição ou 5 s sem pedaço descartam a requisição parcial (resposta `400`).
-- **Requisição.** Texto `MÉTODO caminho?args\n` seguido do corpo, no máximo 49152 bytes, uma requisição por vez. O `id` identifica a resposta; incremente a cada requisição.
+- **Requisição.** Texto `MÉTODO caminho?args\n` seguido do corpo, no máximo 49152 bytes, uma requisição por vez. Fique bem abaixo desse limite: a placa não tem PSRAM e monta a requisição inteira na memória (uma requisição grande pode receber `503 busy`). O `id` identifica a resposta; incremente a cada requisição.
 - **Resposta.** Texto `<status> <tipo>\n`, zero ou mais linhas `Nome: valor\n` (por exemplo `X-Log-*` em `/logData`), uma linha em branco e o corpo. Assine as notificações da resposta antes de enviar a requisição.
 - **Escrever sempre com resposta** (write with response), em todos os quadros: a fila da placa não tem controle de fluxo, e a primeira escrita com resposta (ou assinar uma característica criptografada) é o que faz o Android e o BlueZ começarem o pareamento.
 - **MTU.** Peça MTU 247 logo depois de conectar. Cada pedaço da resposta leva `MTU − 3 − 4` bytes de dados (240 com MTU 247); use a mesma conta para dividir as requisições.
@@ -274,14 +278,14 @@ Para quem for escrever o app. A fonte de verdade é `src/BleProtocol.h` (quadros
 | 0 | versão = 1 |
 | 1 | flags: b0 extraindo, b1 bomba rodando, b2 vapor, b3 manual, b4 balança com peso válido, b5 perfil ativo, b6 replay armado, b7 Wi-Fi conectado |
 | 2–3 | contador de mudanças (u16): muda quando receita, perfil, config ou modo mudam; releia o que o app guarda |
-| 4–5 | temperatura ×10 (i16, °C) |
-| 6–7 | alvo de temperatura ×10 (i16) |
+| 4–5 | temperatura ×10 (i16, °C), `0x8000` (−32768) = inválida (falha da sonda) |
+| 6–7 | alvo de temperatura ×10 (i16), `0x8000` = inválido |
 | 8–9 | pressão ×100 (u16, bar) |
 | 10–11 | alvo de pressão ×100 (u16), `0xFFFF` = nenhum |
 | 12–13 | peso ×10 (i16, g) |
 | 14–17 | tempo de extração (u32, ms) |
 | 18 | fase (i8), `-1` = nenhuma |
-| 19 | potência da bomba (u8, 0–100) |
+| 19 | potência da bomba (u8, 0–100 %), `0` com a bomba parada |
 | 20 | bar do dial manual ×10 (u8) |
 | 21 | bateria da balança (u8), `255` = desconhecida |
 | 22–23 | segundos até o Wi-Fi desligar (u16), `0xFFFF` = sem janela |

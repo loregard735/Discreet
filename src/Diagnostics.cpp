@@ -4,6 +4,7 @@
 #include <esp_task_wdt.h>
 #include <esp_core_dump.h>
 
+#include "BleCore.h"
 #include "BleLink.h"
 #include "BleScale.h"
 #include "BuildOptions.h"
@@ -103,7 +104,7 @@ void logStackHeadroom() {
   Log.printf("[stack] bytes never used: loop %u http %u storage %u scale %u ble %u nimble_host %u\n",
              stackLeft(loopTaskHandle), stackLeft(httpTaskHandle()), stackLeft(storageTaskHandle()),
              stackLeft(scaleTaskHandle), stackLeft(bleLinkTaskHandle()),
-             (unsigned)nimble_port_freertos_get_hs_hwm());
+             bleStarted() ? (unsigned)nimble_port_freertos_get_hs_hwm() : 0u);
 }
 
 const char *resetReasonText(esp_reset_reason_t r) {

@@ -5,6 +5,7 @@
 #include <WiFi.h>
 
 #include "BleCore.h"
+#include "BleLink.h"
 #include "BleScale.h"
 #include "Beacon.h"
 #include "Buzzer.h"
@@ -41,7 +42,7 @@ static void wifiOnConnected() {
 void startWiFi(){
 
   WiFi.setHostname("discreet");   // name in the router's device list; must come before mode()
-  WiFi.setSleep(true);   // Bluetooth starts right after, and coexistence needs modem sleep
+  WiFi.setSleep(blePhone);   // Bluetooth for the phone starts right after; coexistence needs modem sleep
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), password.c_str());
 

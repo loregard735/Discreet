@@ -300,7 +300,7 @@ int main() {
     encodeLive(l, o);
     CHECK(u16(o + 8) == 0);
     CHECK(i16(o + 12) == 32767);
-    CHECK(i16(o + 4) == 32767 && i16(o + 6) == -32768);
+    CHECK(i16(o + 4) == 32767 && i16(o + 6) == -32767);
     CHECK(u16(o + 10) == 0xFFFE);
     CHECK(o[19] == 100 && o[20] == 255);
     CHECK(o[21] == 254);
@@ -318,7 +318,8 @@ int main() {
     l.targetPressureBar = nan;
     uint8_t o[24];
     encodeLive(l, o);
-    CHECK(i16(o + 4) == 0 && i16(o + 6) == 0 && u16(o + 8) == 0 && i16(o + 12) == 0 && o[20] == 0);
+    CHECK(u16(o + 4) == 0x8000 && u16(o + 6) == 0x8000 && kTempInvalid == 0x8000);
+    CHECK(u16(o + 8) == 0 && i16(o + 12) == 0 && o[20] == 0);
     CHECK(u16(o + 10) == 0xFFFF);
     l.targetPressureBar = -1.0f;
     encodeLive(l, o);
@@ -401,15 +402,12 @@ int main() {
     CHECK(elapsedSince(10, 0xFFFFFFF0u) == 26);
     CHECK(elapsedSince(5, 5) == 0);
 
-    CHECK(!canSendLive(kResponseReserveBlocks));
+    CHECK(kLiveReserveBlocks < kResponseReserveBlocks);
     CHECK(!canSendLive(kLiveReserveBlocks - 1));
     CHECK(canSendLive(kLiveReserveBlocks));
-
-    CHECK(pumpPercent(-3) == 0);
-    CHECK(pumpPercent(0) == 0);
-    CHECK(pumpPercent(128) == 50);
-    CHECK(pumpPercent(255) == 100);
-    CHECK(pumpPercent(400) == 100);
+    CHECK(!canSendResponse(kResponseReserveBlocks - 1));
+    CHECK(canSendResponse(kResponseReserveBlocks));
+    CHECK(canSendLive(kResponseReserveBlocks - 1));
   }
 
   if (fails) { printf("%d failed\n", fails); return 1; }
