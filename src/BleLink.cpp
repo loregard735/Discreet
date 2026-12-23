@@ -443,6 +443,10 @@ void bleTask(void *) {
 
 }
 
+static TaskHandle_t bleTaskH = nullptr;
+
+TaskHandle_t bleLinkTaskHandle() { return bleTaskH; }
+
 void bleLinkBegin() {
   if (!bleStarted() || events) return;
   events = xQueueCreate(QUEUE_LEN, sizeof(Event));
@@ -462,7 +466,7 @@ void bleLinkBegin() {
   liveChr = svc->createCharacteristic(
       LIVE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY, 24);
   bool ok = server->start();
-  xTaskCreatePinnedToCore(bleTask, "ble", STACK_BYTES, nullptr, PRIORITY, nullptr, CORE);
+  xTaskCreatePinnedToCore(bleTask, "ble", STACK_BYTES, nullptr, PRIORITY, &bleTaskH, CORE);
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   adv->setName("Discreet");
   adv->addServiceUUID(SERVICE_UUID);

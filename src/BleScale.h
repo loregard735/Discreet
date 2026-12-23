@@ -24,4 +24,5 @@ constexpr unsigned long WIFI_ONLY_MS = 10UL * 60 * 1000;
 extern bool scaleBleStarted;
 extern volatile bool scaleSearchRequested;
 
+extern TaskHandle_t scaleTaskHandle;
 void scaleTask(void* param);

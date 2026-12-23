@@ -29,48 +29,88 @@ bool bleIsScaleAddress(const NimBLEAddress& addr) {
   return scaleCopy(s) && blebonds::sameAddr(s, addr.getVal());
 }
 
+static const char* NVS_NS = "discreet";
+static const char* NVS_KEY = "scaleAddr";   // 7 bytes: type, then the address; all zero = none
+
+static NimBLEAddress fromBytes(uint8_t type, const uint8_t val[6]) {
+  ble_addr_t a;
+  a.type = type;
+  memcpy(a.val, val, 6);   // NimBLEAddress(const uint8_t*, type) would reverse them
+  return NimBLEAddress(a);
+}
+
+static void saveScaleAddress(const uint8_t rec[7]) {
+  Preferences prefs;
+  if (!prefs.begin(NVS_NS, false)) return;
+  prefs.putBytes(NVS_KEY, rec, 7);
+  prefs.end();
+}
+
 void bleRememberScale(const NimBLEAddress& addr) {
   if (addr.isNull()) return;
-  uint8_t s[6];
-  if (scaleCopy(s) && blebonds::sameAddr(s, addr.getVal()) && scaleType == addr.getType()) return;
   portENTER_CRITICAL(&scaleMux);
-  memcpy(scaleVal, addr.getVal(), 6);
-  scaleType = addr.getType();
-  scaleKnown = true;
-  portEXIT_CRITICAL(&scaleMux);
-  Preferences prefs;
-  if (prefs.begin("discreet", false)) {
-    prefs.putString("scaleAddr", addr.toString().c_str());
-    prefs.putUChar("scaleAddrType", addr.getType());
-    prefs.end();
+  bool same = scaleKnown && blebonds::sameAddr(scaleVal, addr.getVal()) && scaleType == addr.getType();
+  if (!same) {
+    memcpy(scaleVal, addr.getVal(), 6);
+    scaleType = addr.getType();
+    scaleKnown = true;
   }
+  portEXIT_CRITICAL(&scaleMux);
+  if (same) return;
+  uint8_t rec[7];
+  rec[0] = addr.getType();
+  memcpy(rec + 1, addr.getVal(), 6);
+  saveScaleAddress(rec);
   Log.printf("[ble] scale address saved: %s\n", addr.toString().c_str());
 }
 
+// Before phones could bond, every bond was a scale's: on the first boot with this code
+// (no scaleAddr key yet) the newest bond is taken as the scale.
 static void loadScaleAddress() {
   Preferences prefs;
-  if (!prefs.begin("discreet", false)) return;
-  bool hasKey = prefs.isKey("scaleAddr");
-  String s = prefs.getString("scaleAddr", "");
-  uint8_t type = prefs.getUChar("scaleAddrType", 0);
+  if (!prefs.begin(NVS_NS, false)) return;
+  uint8_t rec[7] = {0};
+  bool hasKey = prefs.isKey(NVS_KEY);
+  size_t n = hasKey ? prefs.getBytes(NVS_KEY, rec, sizeof rec) : 0;
   prefs.end();
   if (!hasKey) {
-    int n = NimBLEDevice::getNumBonds();
-    NimBLEAddress newest = n > 0 ? NimBLEDevice::getBondedAddress(n - 1) : NimBLEAddress();
-    if (newest.isNull()) {
-      if (prefs.begin("discreet", false)) { prefs.putString("scaleAddr", ""); prefs.end(); }
-    } else {
-      bleRememberScale(newest);
-    }
+    int bonds = NimBLEDevice::getNumBonds();
+    NimBLEAddress newest = bonds > 0 ? NimBLEDevice::getBondedAddress(bonds - 1) : NimBLEAddress();
+    if (newest.isNull()) saveScaleAddress(rec);
+    else bleRememberScale(newest);
     return;
   }
-  if (!s.length()) return;
-  NimBLEAddress a(std::string(s.c_str()), type);
-  if (a.isNull()) return;
-  memcpy(scaleVal, a.getVal(), 6);
-  scaleType = type;
+  NimBLEAddress a = fromBytes(rec[0], rec + 1);
+  if (n != sizeof rec || a.isNull()) return;
+  portENTER_CRITICAL(&scaleMux);
+  memcpy(scaleVal, rec + 1, 6);
+  scaleType = rec[0];
   scaleKnown = true;
-  Log.printf("[ble] scale address: %s\n", s.c_str());
+  portEXIT_CRITICAL(&scaleMux);
+  Log.printf("[ble] scale address: %s\n", a.toString().c_str());
+}
+
+// The store callback runs deep in pairing on the host task; it only records what it did.
+static portMUX_TYPE evictMux = portMUX_INITIALIZER_UNLOCKED;
+static struct { bool pending; bool none; uint8_t val[6]; uint8_t type; int rc; } evicted;
+
+static void recordEviction(const ble_addr_t* a, int rc) {
+  portENTER_CRITICAL(&evictMux);
+  evicted.pending = true;
+  evicted.none = !a;
+  if (a) { memcpy(evicted.val, a->val, 6); evicted.type = a->type; }
+  evicted.rc = rc;
+  portEXIT_CRITICAL(&evictMux);
+}
+
+void bleLogPending() {
+  portENTER_CRITICAL(&evictMux);
+  auto e = evicted;
+  evicted.pending = false;
+  portEXIT_CRITICAL(&evictMux);
+  if (!e.pending) return;
+  if (e.none) Log.println("[ble] bond store full, nothing but the scale to delete");
+  else Log.printf("[ble] bond store full, deleted %s (rc %d)\n", fromBytes(e.type, e.val).toString().c_str(), e.rc);
 }
 
 static const ble_addr_t* incomingPeer(const ble_store_status_event* e) {
@@ -108,15 +148,14 @@ class BondKeeper : public NimBLEDeviceCallbacks {
     const ble_addr_t* in = incomingPeer(e);
     int victim = blebonds::bondToDelete(vals, n, known ? s : nullptr, in ? in->val : nullptr);
     if (victim < 0) {
-      Log.println("[ble] bond store full, nothing but the scale to delete");
+      recordEviction(nullptr, BLE_HS_ENOMEM);
       return BLE_HS_ENOMEM;
     }
     rc = ble_gap_unpair(&peers[victim]);
     // ble_gap_unpair refuses a peer with an IRK while scanning or advertising (the scale
     // search scans for hours); deleting the store records alone still frees the slot.
     if (rc == BLE_HS_EBUSY) rc = ble_store_util_delete_peer(&peers[victim]);
-    Log.printf("[ble] bond store full, deleted %s (rc %d)\n",
-               NimBLEAddress(peers[victim]).toString().c_str(), rc);
+    recordEviction(&peers[victim], rc);
     return rc;
   }
 };

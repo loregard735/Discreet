@@ -39,6 +39,7 @@ char scaleDeviceName[32] = "";
 volatile bool bleScaleOn = true;
 bool scaleBleStarted = false;
 volatile bool scaleSearchRequested = false;
+TaskHandle_t scaleTaskHandle = nullptr;
 
 static const uint8_t SC_CMD_WEIGHT = 0x01;
 static const uint8_t SC_CMD_BATTERY = 0x05;
@@ -269,6 +270,7 @@ static void startScaleBle() {
 void scaleTask(void* param) {
   bool readyBeeped = false;
   for (;;) {
+    bleLogPending();
     if (!readyBeeped && millis() >= WIFI_ONLY_MS) {
       readyBeeped = true;
       Log.println("Warm-up time over");

@@ -4,6 +4,7 @@
 #include <esp_task_wdt.h>
 #include <esp_core_dump.h>
 
+#include "BleLink.h"
 #include "BleScale.h"
 #include "BuildOptions.h"
 #include "Heater.h"
@@ -90,6 +91,7 @@ void debugStatus() {
 static const unsigned long STACK_LOG_MS = 60000;
 
 extern TaskHandle_t loopTaskHandle;
+extern "C" UBaseType_t nimble_port_freertos_get_hs_hwm(void);
 
 static unsigned stackLeft(TaskHandle_t t) { return t ? (unsigned)uxTaskGetStackHighWaterMark(t) : 0; }
 
@@ -98,8 +100,10 @@ void logStackHeadroom() {
   unsigned long now = millis();
   if (now - last < STACK_LOG_MS) return;
   last = now;
-  Log.printf("[stack] bytes never used: loop %u http %u storage %u\n", stackLeft(loopTaskHandle),
-             stackLeft(httpTaskHandle()), stackLeft(storageTaskHandle()));
+  Log.printf("[stack] bytes never used: loop %u http %u storage %u scale %u ble %u nimble_host %u\n",
+             stackLeft(loopTaskHandle), stackLeft(httpTaskHandle()), stackLeft(storageTaskHandle()),
+             stackLeft(scaleTaskHandle), stackLeft(bleLinkTaskHandle()),
+             (unsigned)nimble_port_freertos_get_hs_hwm());
 }
 
 const char *resetReasonText(esp_reset_reason_t r) {
