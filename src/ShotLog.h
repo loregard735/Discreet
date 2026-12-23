@@ -50,6 +50,7 @@ public:
       recording = false;
       return;
     }
+    if (pending) Log.println("Shot: previous shot never reached the SD card (storage queue full), dropped");
     recipe = r;
     hasRan = ran != nullptr;
     if (hasRan) ran_ = *ran;

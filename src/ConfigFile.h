@@ -4,6 +4,15 @@
 
 extern bool configLoaded;   // config.json was read from the SD card
 
+static const char *const CONFIG_PATH = "/config.json";
+static const char *const CONFIG_TMP_PATH = "/config.tmp";
+
+// Both under SdLock. The file to read the config from (config.tmp if a replace stopped
+// between remove and rename), or nullptr if there is none.
+const char *configReadPath();
+// Renames a lone config.tmp back to config.json before a write truncates it. False if it is still lone.
+bool configRestoreTmp();
+
 void startSD();
 void loadSDConfig();
 
@@ -11,6 +20,9 @@ void loadSDConfig();
 // last change (see saveRecipeIfChanged), so it is the default at the next boot.
 void recipeChanged();
 void saveRecipeIfChanged();
+// loop() only. /saveConfig applied its values: a recipe write queued before this is
+// skipped, so it cannot put older values over the ones /saveConfig is writing.
+void configApplied();
 
 // Returns the posted value for `key` if it is a number within lo..hi.
 // A missing key keeps the current value; anything out of range becomes `def`.

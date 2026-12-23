@@ -1,3 +1,5 @@
+#include "ConfigRecovery.h"
+#include "FileSlices.h"
 #include "Request.h"
 #include "WifiReply.h"
 #include <cstdio>
@@ -99,6 +101,61 @@ int main() {
     CHECK(!parseRequest(std::move(bad), r));
     std::string crlf = "GET /a?b=c\r\n";
     CHECK(parseRequest(std::move(crlf), r) && r.arg("b") == "c" && r.body.empty());
+  }
+  for (size_t size : {0, 1, 7, 8, 9, 16, 23}) {
+    std::string file, sent;
+    for (size_t i = 0; i < size; i++) file += (char)('a' + i % 26);
+    uint8_t buf[8];
+    size_t reads = 0, biggest = 0;
+    bool ok = copySlices(
+        size, buf, sizeof(buf),
+        [&](size_t off, uint8_t *b, size_t want) {
+          reads++;
+          if (want > biggest) biggest = want;
+          memcpy(b, file.data() + off, want);
+          return want;
+        },
+        [&](const uint8_t *b, size_t n) { sent.append((const char *)b, n); return true; });
+    CHECK(ok);
+    CHECK(sent == file);
+    CHECK(biggest <= sizeof(buf));
+    CHECK(reads == (size + sizeof(buf) - 1) / sizeof(buf));
+  }
+  {
+    uint8_t buf[8];
+    size_t writes = 0;
+    auto count = [&](const uint8_t *, size_t) { writes++; return true; };
+    CHECK(!copySlices(20, buf, sizeof(buf), [](size_t, uint8_t *, size_t) { return (size_t)0; }, count));
+    CHECK(writes == 0);
+    CHECK(!copySlices(20, buf, sizeof(buf), [](size_t, uint8_t *, size_t want) { return want + 1; }, count));
+    size_t calls = 0;
+    CHECK(!copySlices(20, buf, sizeof(buf), [](size_t, uint8_t *, size_t want) { return want; },
+                      [&](const uint8_t *, size_t) { return ++calls < 2; }));
+    CHECK(calls == 2);
+    std::string got;
+    CHECK(copySlices(10, buf, sizeof(buf), [](size_t off, uint8_t *b, size_t want) {
+            size_t n = want > 3 ? 3 : want;
+            for (size_t i = 0; i < n; i++) b[i] = (uint8_t)('0' + off + i);
+            return n;
+          }, [&](const uint8_t *b, size_t n) { got.append((const char *)b, n); return true; }));
+    CHECK(got == "0123456789");
+  }
+  {
+    using namespace cfgfile;
+    CHECK(readFrom(true, true) == MAIN && readFrom(true, false) == MAIN);
+    CHECK(readFrom(false, true) == TMP && readFrom(false, false) == NONE);
+    BootPlan p = bootPlan(true, true, true, false);
+    CHECK(p.read == MAIN && p.removeTmp && !p.restoreTmp);
+    p = bootPlan(true, false, true, true);
+    CHECK(p.read == MAIN && !p.removeTmp && !p.restoreTmp);
+    p = bootPlan(true, true, false, false);
+    CHECK(p.read == MAIN && !p.removeTmp && !p.restoreTmp);
+    p = bootPlan(false, false, true, true);
+    CHECK(p.read == TMP && p.restoreTmp && !p.removeTmp);
+    p = bootPlan(false, false, true, false);
+    CHECK(p.read == TMP && !p.restoreTmp && !p.removeTmp);
+    p = bootPlan(false, false, false, false);
+    CHECK(p.read == NONE && !p.restoreTmp && !p.removeTmp);
   }
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all passed\n");

@@ -2,9 +2,11 @@
 
 #include <SD.h>
 #include <esp_partition.h>
+#include <memory>
 #include <new>
 
 #include "Diagnostics.h"
+#include "FileSlices.h"
 #include "LogPage.h"
 #include "Routes.h"
 #include "Storage.h"
@@ -35,20 +37,54 @@ static void handleUpload() {
   }
 }
 
-static void sendResponse(const comm::Response &r) {
-  for (auto &h : r.headers) server.sendHeader(h.first.c_str(), h.second.c_str());
-  if (r.file.empty()) {
-    server.send_P(r.status, r.type.empty() ? "text/html" : r.type.c_str(), r.body.data(), r.body.size());
-    return;
+static const size_t SLICE = 2048;
+
+static bool endsWith(const std::string &s, const char *suffix) {
+  size_t n = strlen(suffix);
+  return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+static void sendFileLockingPerSlice(const comm::Response &r) {
+  size_t size = 0;
+  bool found;
+  {
+    SdLock lock;
+    File f = SD.open(r.file.c_str());
+    found = f && !f.isDirectory();
+    if (found) size = f.size();
+    if (f) f.close();
   }
-  SdLock lock;
-  File file = SD.open(r.file.c_str());
-  if (!file || file.isDirectory()) {
+  if (!found) {
     server.send(404, "text/plain", "File Not Found");
     return;
   }
-  server.streamFile(file, r.type.c_str());
-  file.close();
+  std::unique_ptr<uint8_t[]> block(new (std::nothrow) uint8_t[SLICE]);
+  if (!block) {
+    server.send(503, "text/plain", "busy");
+    return;
+  }
+  if (endsWith(r.file, ".gz") && r.type != "application/x-gzip" && r.type != "application/octet-stream")
+    server.sendHeader("Content-Encoding", "gzip");
+  server.setContentLength(size);
+  server.send(r.status, r.type.c_str(), "");
+  WiFiClient client = server.client();
+  comm::copySlices(
+      size, block.get(), SLICE,
+      [&](size_t off, uint8_t *buf, size_t want) -> size_t {
+        SdLock lock;
+        File f = SD.open(r.file.c_str());
+        if (!f) return 0;
+        size_t got = f.seek(off) ? f.read(buf, want) : 0;
+        f.close();
+        return got;
+      },
+      [&](const uint8_t *buf, size_t n) { return client.write(buf, n) == n; });
+}
+
+static void sendResponse(const comm::Response &r) {
+  for (auto &h : r.headers) server.sendHeader(h.first.c_str(), h.second.c_str());
+  if (r.file.empty()) server.send_P(r.status, r.type.empty() ? "text/html" : r.type.c_str(), r.body.data(), r.body.size());
+  else sendFileLockingPerSlice(r);
 }
 
 static bool methodOf(HTTPMethod m, comm::Method &out) {
@@ -62,14 +98,18 @@ static bool methodOf(HTTPMethod m, comm::Method &out) {
 
 static void handleRequest() {
   comm::Request req;
-  req.path = server.uri().c_str();
-  if (!methodOf(server.method(), req.method) || !isRoute(req.path)) {
-    crumbRequest(req.path.c_str());
-    sendResponse(staticFile(req.path));
+  if (!methodOf(server.method(), req.method)) {
+    server.sendHeader("Allow", "GET, POST, OPTIONS");
+    server.send(405, "text/plain", "Method Not Allowed");
     return;
   }
-  comm::Response res;
   try {
+    req.path = server.uri().c_str();
+    if (!isRoute(req.path)) {
+      crumbRequest(req.path.c_str());
+      sendResponse(staticFile(req.path));
+      return;
+    }
     for (int i = 0; i < server.args(); i++) {
       const String &name = server.argName(i);
       if (name == "plain") continue;
@@ -77,13 +117,10 @@ static void handleRequest() {
     }
     const String &plain = server.arg("plain");
     req.body.assign(plain.c_str(), plain.length());
-    res = serveRequest(req);
+    sendResponse(serveRequest(req));
   } catch (const std::bad_alloc &) {
-    res = comm::Response();
-    res.status = 503;
-    res.body = "busy";
+    server.send(503, "text/plain", "busy");
   }
-  sendResponse(res);
 }
 
 void setupServerRoutes() {

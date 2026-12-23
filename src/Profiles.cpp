@@ -34,7 +34,10 @@ String selectProfile(const String &id) {
     return "";
   }
   std::unique_ptr<prof::Profile> p(new (std::nothrow) prof::Profile);
-  if (!p) return "out of memory";
+  if (!p) {
+    Log.printf("[profile] %s not loaded: out of memory\n", id.c_str());
+    return "out of memory";
+  }
   String err = profstore::load(id.c_str(), *p);
   if (err.length()) {
     Log.printf("[profile] %s not loaded: %s\n", id.c_str(), err.c_str());

@@ -2,8 +2,10 @@
 
 #include <SD.h>
 #include <SPI.h>
+#include <atomic>
 
 #include "BleLink.h"
+#include "ConfigRecovery.h"
 #include "BlePolicy.h"
 #include "BleScale.h"
 #include "Buzzer.h"
@@ -19,6 +21,7 @@ bool configLoaded = false;
 
 static bool recipeDirty = false;
 static unsigned long recipeChangedAt = 0;
+static std::atomic<uint32_t> configGeneration{0};
 
 void startSD(){
   SdLock lock;
@@ -36,13 +39,27 @@ void loadSDConfig() {
   SdLock lock;
   startSD();
 
-  // Read config
-  File configFile = SD.open("/config.json");
-  if (configFile) {
-    StaticJsonDocument<1024> doc;
-    deserializeJson(doc, configFile);
-    configFile.close();
+  StaticJsonDocument<1024> doc;
+  auto read = [&](const char *path, bool &opened) {
+    File f = SD.open(path);
+    opened = (bool)f;
+    if (!f) return false;
+    bool ok = !deserializeJson(doc, f) && doc.is<JsonObject>();
+    f.close();
+    return ok;
+  };
+  bool mainExists = SD.exists(CONFIG_PATH), tmpExists = SD.exists(CONFIG_TMP_PATH);
+  bool opened = false, mainOk = false, tmpOk = false;
+  if (mainExists) mainOk = read(CONFIG_PATH, opened);
+  else if (tmpExists) tmpOk = read(CONFIG_TMP_PATH, opened);
+  cfgfile::BootPlan plan = cfgfile::bootPlan(mainExists, mainOk, tmpExists, tmpOk);
+  if (plan.removeTmp) SD.remove(CONFIG_TMP_PATH);
+  if (plan.read == cfgfile::TMP)
+    Log.printf("[cfg] config.json missing, read config.tmp (%s)\n",
+               !plan.restoreTmp ? "unreadable, left as is"
+               : SD.rename(CONFIG_TMP_PATH, CONFIG_PATH) ? "restored as config.json" : "rename failed");
 
+  if (opened) {
     configLoaded = true;
     ssid = doc["ssid"] | "";
     password = doc["password"] | "";
@@ -88,10 +105,30 @@ void loadSDConfig() {
   delay(200);
 }
 
+const char *configReadPath() {
+  switch (cfgfile::readFrom(SD.exists(CONFIG_PATH), SD.exists(CONFIG_TMP_PATH))) {
+    case cfgfile::MAIN: return CONFIG_PATH;
+    case cfgfile::TMP: return CONFIG_TMP_PATH;
+    default: return nullptr;
+  }
+}
+
+bool configRestoreTmp() {
+  if (SD.exists(CONFIG_PATH) || !SD.exists(CONFIG_TMP_PATH)) return true;
+  bool ok = SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
+  Log.printf("[cfg] config.json missing: config.tmp %s\n", ok ? "restored as config.json" : "could not be renamed");
+  return ok;
+}
+
 void recipeChanged() {
   bumpChangeCounter();
   recipeDirty = true;
   recipeChangedAt = millis();
+}
+
+void configApplied() {
+  configGeneration++;
+  recipeChanged();
 }
 
 // The recipe keys of config.json (setpoint is the brew one, even in steam mode).
@@ -107,10 +144,12 @@ static void putRecipe(JsonDocument &doc) {
   doc["profileId"]    = String(profileOn ? activeProfileId : "");
 }
 
-static void writeRecipe(const JsonDocument &recipe, const String &summary) {
+static void writeRecipe(const JsonDocument &recipe, const String &summary, uint32_t generation) {
+  if (generation != configGeneration) return;
   DynamicJsonDocument doc(1024);
   if (!doc.capacity()) { Log.println("[cfg] recipe not saved: out of memory"); return; }
-  File in = SD.open("/config.json", FILE_READ);
+  if (!configRestoreTmp()) { Log.println("[cfg] recipe not saved: config.json missing"); return; }
+  File in = SD.open(CONFIG_PATH, FILE_READ);
   if (!in) { Log.println("[cfg] recipe not saved: no config.json"); return; }
   DeserializationError err = deserializeJson(doc, in);
   in.close();
@@ -139,7 +178,8 @@ void saveRecipeIfChanged() {
            setpointBoot - offset, pressuresetpoint, preinftime, PrePressureSetpoint, bloomtime,
            targetWeight, weightOffset, profileOn ? activeProfile.name : "");
   String text = summary;
-  if (storageSubmit([recipe, text] { writeRecipe(recipe, text); })) recipeDirty = false;
+  uint32_t generation = configGeneration;
+  if (storageSubmit([recipe, text, generation] { writeRecipe(recipe, text, generation); })) recipeDirty = false;
 }
 
 float cfgValue(JsonDocument &doc, const char *key, float lo, float hi,

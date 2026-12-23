@@ -246,10 +246,10 @@ static void migrate() {
   SdLock lock;
   if (!SD.exists(OLD_PATH) || SD.exists(DIR)) return;
   static const char *NEW_DIR = "/profiles.new";
-  removeDir(NEW_DIR);
-  if (!SD.mkdir(NEW_DIR)) { Log.println("[profile] migration: cannot create /profiles.new"); return; }
   std::unique_ptr<prof::Profile> tmp(new (std::nothrow) prof::Profile);
   if (!tmp) { Log.println("[profile] migration: out of memory"); return; }
+  removeDir(NEW_DIR);
+  if (!SD.mkdir(NEW_DIR)) { Log.println("[profile] migration: cannot create /profiles.new"); return; }
   int count = 0;
   String err = forEachOld([&](JsonObject o) {
     char id[ID_LEN + 1];

@@ -43,9 +43,13 @@ static Response text(int status, const String &body, const char *type = "text/pl
 }
 
 static Response json(JsonDocument &doc) {
-  String out;
-  serializeJson(doc, out);
-  return text(200, out, "application/json");
+  Response r;
+  r.type = "application/json";
+  size_t n = measureJson(doc);
+  r.body.resize(n + 1);
+  serializeJson(doc, &r.body[0], n + 1);
+  r.body.resize(n);
+  return r;
 }
 
 static Response busy() { return text(503, "busy"); }
@@ -91,19 +95,28 @@ Response staticFile(const std::string &path) {
 }
 
 static Response handleRoot(const Request &) {
-  SdLock lock;
-  if (SD.exists("/app.html")) return fileResponse("/app.html", "text/html");
-  if (SD.exists("/index.html")) return fileResponse("/index.html", "text/html");
-  return text(500, "File not found");
+  bool app;
+  {
+    SdLock lock;
+    app = SD.exists("/app.html");
+  }
+  return fileResponse(app ? "/app.html" : "/index.html", "text/html");
 }
 
 static Response handleGetConfig(const Request &) {
-  SdLock lock;
-  if (!SD.exists("/config.json")) {
-    Log.println("Failed to open config.json");
-    return text(500, "Config not found");
+  const char *path;
+  {
+    SdLock lock;
+    path = configReadPath();
   }
-  return fileResponse("/config.json", "application/json");
+  return fileResponse(path ? path : CONFIG_PATH, "application/json");
+}
+
+static bool applyAndVoidPendingRecipeWrite(const std::function<void()> &apply) {
+  return runInLoop([&] {
+    apply();
+    configApplied();
+  });
 }
 
 static Response handleSaveConfig(const Request &req) {
@@ -124,7 +137,7 @@ static Response handleSaveConfig(const Request &req) {
     newKd      = cfgValue(doc, "Kd",            0, 200,  40, Kd, fixed);
     newTarget  = cfgValue(doc, "targetWeight",  0, TARGET_WEIGHT_MAX,  36, targetWeight, fixed);
     newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
-    newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpoint - offset, fixed);
+    newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpointBoot - offset, fixed);
     newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
     newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
     newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
@@ -141,27 +154,22 @@ static Response handleSaveConfig(const Request &req) {
   if (!merged.capacity()) return busy();
   {
     SdLock lock;
-    File in = SD.open("/config.json", FILE_READ);
-    if (in) {
-      if (deserializeJson(merged, in)) merged.clear();
+    if (!configRestoreTmp()) return text(503, "config.json missing and config.tmp not restorable, nothing saved");
+    if (SD.exists(CONFIG_PATH)) {
+      File in = SD.open(CONFIG_PATH, FILE_READ);
+      if (!in) return text(503, "config.json unreadable, nothing saved");
+      DeserializationError e = deserializeJson(merged, in);
       in.close();
+      if (e || !merged.is<JsonObject>()) return text(503, "config.json unreadable, nothing saved");
     }
-    if (!merged.is<JsonObject>()) merged.to<JsonObject>();
-    for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
-    merged.remove("profile");
-    if (!merged["bluetoothOnlyAfterS"].is<long>()) merged["bluetoothOnlyAfterS"] = bluetoothOnlyAfterS;
-    if (merged.overflowed()) return text(500, "Config too large");
-
-    File out = SD.open("/config.tmp", FILE_WRITE);
-    if (!out) return text(500, "Write failed");
-    bool ok = serializeJsonPretty(merged, out) > 0;
-    out.close();
-    if (!ok) return text(500, "Write failed");
-    SD.remove("/config.json");
-    if (!SD.rename("/config.tmp", "/config.json")) return text(500, "Write failed");
   }
+  if (!merged.is<JsonObject>()) merged.to<JsonObject>();
+  for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
+  merged.remove("profile");
+  if (!merged["bluetoothOnlyAfterS"].is<long>()) merged["bluetoothOnlyAfterS"] = bluetoothOnlyAfterS;
+  if (merged.overflowed()) return text(500, "Config too large");
 
-  bool applied = runInLoop([&] {
+  bool applied = applyAndVoidPendingRecipeWrite([&] {
     Kp = newKp;
     Ki = newKi;
     Kd = newKd;
@@ -178,9 +186,19 @@ static Response handleSaveConfig(const Request &req) {
     PIDonly       = merged["PIDonly"] | PIDonly;
     bleScaleOn    = merged["bleScale"] | true;
     weightStopOn  = merged["weightStop"] | true;
-    recipeChanged();
   });
   if (!applied) return busy();
+
+  {
+    SdLock lock;
+    File out = SD.open("/config.tmp", FILE_WRITE);
+    if (!out) return text(500, "Write failed");
+    bool ok = serializeJsonPretty(merged, out) > 0;
+    out.close();
+    if (!ok) return text(500, "Write failed");
+    SD.remove("/config.json");
+    if (!SD.rename("/config.tmp", "/config.json")) return text(500, "Write failed");
+  }
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");
   String reply = fixed ? "Saved (some values reset to defaults)" : "Saved";
@@ -426,10 +444,7 @@ static Response handleProfile(const Request &req) {
   crumbRequest(req.path.c_str());
   String id = argStr(req, "id");
   if (!profstore::validId(id.c_str())) return text(400, "Invalid id");
-  String path = String(profstore::DIR) + "/" + id + ".json";
-  SdLock lock;
-  if (!SD.exists(path)) return text(404, "Profile not found");
-  return fileResponse(path, "application/json");
+  return fileResponse(String(profstore::DIR) + "/" + id + ".json", "application/json");
 }
 
 static Response handleSaveProfile(const Request &req) {
@@ -521,17 +536,23 @@ static Response handleManual(const Request &req) {
 
 static Response handleReplay(const Request &req) {
   crumbRequest(req.path.c_str());
-  return inLoop([&] {
+  bool cancel = req.method == comm::POST || req.arg("cancel") == "1";
+  bool shot;
+  if (!runInLoop([&] {
+        shot = acDetected;
+        if (!shot && cancel) replayCancel();
+      }))
+    return busy();
+  if (shot) return text(409, "A shot is running");
+  if (req.method == comm::GET) return text(200, "OK");
+  String err = replayParse(req.body.data(), req.body.size());
+  if (err.length()) {
+    Log.printf("[replay] rejected: %s\n", err.c_str());
+    return text(400, err);
+  }
+  return inLoop([] {
     if (acDetected) return text(409, "A shot is running");
-    if (req.method == comm::GET) {
-      if (req.arg("cancel") == "1") replayCancel();
-      return text(200, "OK");
-    }
-    String err = replayArm(req.body.data(), req.body.size());
-    if (err.length()) {
-      Log.printf("[replay] rejected: %s\n", err.c_str());
-      return text(400, err);
-    }
+    replayCommit();
     return text(200, "OK");
   });
 }

@@ -5,6 +5,8 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include <Arduino.h>
+
 #include "WebLog.h"
 
 namespace {
@@ -45,10 +47,16 @@ void storageBegin() {
 
 TaskHandle_t storageTaskHandle() { return storageTask; }
 
-bool storageSubmit(std::function<void()> job) {
-  if (!storageTask) return false;
-  auto *p = new std::function<void()>(std::move(job));
-  if (xQueueSend(jobs, &p, 0) == pdTRUE) return true;
-  delete p;
+bool storageEnqueue(std::function<void()> *job) {
+  if (storageTask && xQueueSend(jobs, &job, 0) == pdTRUE) return true;
+  delete job;
   return false;
+}
+
+void storageOutOfMemory() {
+  static uint32_t lastLog = 0;
+  uint32_t now = millis();
+  if (lastLog && now - lastLog < 5000) return;
+  lastLog = now ? now : 1;
+  Log.println("[storage] out of memory, SD job not queued");
 }

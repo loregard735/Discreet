@@ -11,8 +11,13 @@
 
 enum ReplayMode { REPLAY_NONE, REPLAY_CLASSIC, REPLAY_PROFILE, REPLAY_MANUAL };
 
-// body: the POST body. Returns "" or what is wrong; a rejected body leaves nothing armed.
-String replayArm(const char *body, size_t len);
+// Arming takes two steps so the JSON is parsed off loop():
+// replayCancel() in loop(), then replayParse(body) on the request's task, which fills the
+// replay's data (loop() reads it only while armed or running) and returns "" or what is
+// wrong, then replayCommit() in loop() arms it. Requests are serialized, so only one
+// parse runs at a time.
+String replayParse(const char *body, size_t len);
+void replayCommit();
 void replayCancel();
 bool replayArmed();
 const char *replayLabel();

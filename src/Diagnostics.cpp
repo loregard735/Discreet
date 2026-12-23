@@ -26,13 +26,44 @@ static const uint32_t LOOP_WDT_S = 10;
 static const uint32_t CRUMB_MAGIC = 0xC0FFEE42;
 RTC_NOINIT_ATTR static uint32_t crumbMagic;
 RTC_NOINIT_ATTR static char crumbWhere[24];
-RTC_NOINIT_ATTR static char crumbUri[48];
+RTC_NOINIT_ATTR static char crumbUriText[48];
 RTC_NOINIT_ATTR static uint32_t crumbMs;
+
+class CrumbUri {
+public:
+  static const size_t LEN = sizeof(crumbUriText);
+
+  explicit CrumbUri(char (&text)[LEN]) : text_(text) {}
+
+  void set(const char *uri) {
+    size_t n = strnlen(uri, LEN - 1);
+    portENTER_CRITICAL(&mux_);
+    memcpy(text_, uri, n);
+    text_[n] = '\0';
+    portEXIT_CRITICAL(&mux_);
+  }
+
+  void copy(char (&out)[LEN]) {
+    portENTER_CRITICAL(&mux_);
+    memcpy(out, text_, LEN - 1);
+    portEXIT_CRITICAL(&mux_);
+    out[LEN - 1] = '\0';
+  }
+
+private:
+  portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
+  char (&text_)[LEN];
+};
+
+static CrumbUri crumbUri(crumbUriText);
 
 void crumb(const char *where) {
   unsigned long now = millis();
-  if (crumbMagic == CRUMB_MAGIC && now - crumbMs > 1500)
-    Log.printf("[slow] '%s' took %lu ms (request '%s')\n", crumbWhere, now - crumbMs, crumbUri);
+  if (crumbMagic == CRUMB_MAGIC && now - crumbMs > 1500) {
+    char uri[CrumbUri::LEN];
+    crumbUri.copy(uri);
+    Log.printf("[slow] '%s' took %lu ms (request '%s')\n", crumbWhere, now - crumbMs, uri);
+  }
   strlcpy(crumbWhere, where, sizeof(crumbWhere));
   crumbMs = now;
   crumbMagic = CRUMB_MAGIC;
@@ -50,16 +81,18 @@ void stallIfTestAsked() {
 }
 #endif
 
-void crumbRequest(const char *uri) { strlcpy(crumbUri, uri, sizeof(crumbUri)); }
+void crumbRequest(const char *uri) { crumbUri.set(uri); }
 
 void logCrumbsAfterReset(esp_reset_reason_t r) {
   if (crumbMagic == CRUMB_MAGIC && r != ESP_RST_POWERON && r != ESP_RST_SW) {
-    crumbWhere[sizeof(crumbWhere) - 1] = crumbUri[sizeof(crumbUri) - 1] = '\0';
+    char uri[CrumbUri::LEN];
+    crumbUri.copy(uri);
+    crumbWhere[sizeof(crumbWhere) - 1] = '\0';
     Log.printf("[crumb] before the reset: loop at '%s' (%lu ms), last request '%s'\n", crumbWhere,
-               (unsigned long)crumbMs, crumbUri);
+               (unsigned long)crumbMs, uri);
   }
   crumbMagic = 0;
-  crumbUri[0] = '\0';
+  crumbUri.set("");
   logCoreDump();
 }
 

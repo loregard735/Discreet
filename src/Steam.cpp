@@ -31,6 +31,10 @@ bool steamLeverHeld = false;
 volatile bool steamMode = false;
 bool inSteamMode() { return steamMode; }
 
+static void resendPumpPowerAfterOta(int &lastPower) {
+  if (otaActive) lastPower = -1;
+}
+
 void steamTest() {
   static bool wasSteam = false;
   static unsigned long lastLow = 0, lastLog = 0, pumpOnSince = 0;
@@ -105,6 +109,7 @@ void steamTest() {
     Log.println("[steam] pump on for 60 s: stopped, set p again to resume");
   }
   int power = want ? wantPower : 0;
+  resendPumpPowerAfterOta(lastPower);
   if (power != lastPower) { pump.setBrightness(power); lastPower = power; }
   pumpOn = want;
 

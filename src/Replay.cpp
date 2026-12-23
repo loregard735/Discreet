@@ -51,8 +51,10 @@ static String readRecipe(JsonObjectConst r) {
   return "";
 }
 
-String replayArm(const char *body, size_t len) {
-  replayCancel();
+static ReplayMode parsed = REPLAY_NONE;
+
+String replayParse(const char *body, size_t len) {
+  parsed = REPLAY_NONE;
   if (len < 2 || len > MAX_BODY) return "Empty or too large";
   const char *begin = body, *end = begin + len;
   const char *traceAt = replaybody::findTopKey(begin, end, "manualTrace");
@@ -94,16 +96,22 @@ String replayArm(const char *body, size_t len) {
     }
   }
 
-  mode = hasProfile ? REPLAY_PROFILE : traceAt ? REPLAY_MANUAL : REPLAY_CLASSIC;
-  if (mode == REPLAY_PROFILE) strlcpy(recipe.profile, profile.name, sizeof(recipe.profile));
-  else if (mode == REPLAY_MANUAL) strlcpy(recipe.profile, "Manual", sizeof(recipe.profile));
+  parsed = hasProfile ? REPLAY_PROFILE : traceAt ? REPLAY_MANUAL : REPLAY_CLASSIC;
+  if (parsed == REPLAY_PROFILE) strlcpy(recipe.profile, profile.name, sizeof(recipe.profile));
+  else if (parsed == REPLAY_MANUAL) strlcpy(recipe.profile, "Manual", sizeof(recipe.profile));
   else recipe.profile[0] = '\0';
+  return "";
+}
+
+void replayCommit() {
+  if (parsed == REPLAY_NONE) return;
+  mode = parsed;
+  parsed = REPLAY_NONE;
   state.arm();
   if (!steamMode) setpoint = brewSetpoint();
   Log.printf("[replay] armed: '%s' (shot %ld, %s, %.0f C)\n", recipe.replayLabel, (long)recipe.replayOf,
              mode == REPLAY_PROFILE ? profile.name : mode == REPLAY_MANUAL ? "manual curve" : "classic",
              recipe.brewTemp);
-  return "";
 }
 
 void replayCancel() {
