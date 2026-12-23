@@ -85,7 +85,9 @@
     <input id="PIDonly" type="checkbox"><br><br>
     
 
-    <button class="btn-wide" onclick="saveConfig()">
+    <h3 id="configStatus" role="status">Loading the configuration...</h3>
+
+    <button id="saveButton" class="btn-wide" onclick="saveConfig()" disabled>
         Save Configuration
     </button>
 

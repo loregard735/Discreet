@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_bt.h>
 
 #include <atomic>
 
@@ -36,6 +37,7 @@ bool bleIsScaleAddress(const NimBLEAddress& addr) {
 
 static const char* NVS_NS = "discreet";
 static const char* NVS_KEY = "scaleAddr";   // 7 bytes: type, then the address; all zero = none
+static const char* NVS_TMP_KEY = "scaleAddrTmp";
 static const char* OLD_TYPE_KEY = "scaleAddrType";
 
 static NimBLEAddress fromBytes(uint8_t type, const uint8_t val[6]) {
@@ -45,11 +47,28 @@ static NimBLEAddress fromBytes(uint8_t type, const uint8_t val[6]) {
   return NimBLEAddress(a);
 }
 
-static void saveScaleAddress(const uint8_t rec[7]) {
+static bool putRecord(Preferences& prefs, const char* key, const uint8_t rec[7]) {
+  return prefs.putBytes(key, rec, 7) == 7;
+}
+
+// The old text entry has the same key, so it must go first; until the record is in place
+// NVS_TMP_KEY holds the only copy.
+static bool putScaleAddress(Preferences& prefs, const uint8_t rec[7]) {
+  if (prefs.isKey(NVS_KEY) && prefs.getType(NVS_KEY) == PT_STR) {
+    if (!putRecord(prefs, NVS_TMP_KEY, rec) || !prefs.remove(NVS_KEY)) return false;
+  }
+  if (!putRecord(prefs, NVS_KEY, rec)) return false;
+  if (prefs.isKey(OLD_TYPE_KEY)) prefs.remove(OLD_TYPE_KEY);
+  if (prefs.isKey(NVS_TMP_KEY)) prefs.remove(NVS_TMP_KEY);
+  return true;
+}
+
+static bool saveScaleAddress(const uint8_t rec[7]) {
   Preferences prefs;
-  if (!prefs.begin(NVS_NS, false)) return;
-  prefs.putBytes(NVS_KEY, rec, 7);
+  if (!prefs.begin(NVS_NS, false)) return false;
+  bool ok = putScaleAddress(prefs, rec);
   prefs.end();
+  return ok;
 }
 
 void bleRememberScale(const NimBLEAddress& addr) {
@@ -66,8 +85,8 @@ void bleRememberScale(const NimBLEAddress& addr) {
   uint8_t rec[7];
   rec[0] = addr.getType();
   memcpy(rec + 1, addr.getVal(), 6);
-  saveScaleAddress(rec);
-  Log.printf("[ble] scale address saved: %s\n", addr.toString().c_str());
+  bool saved = saveScaleAddress(rec);
+  Log.printf("[ble] scale address %s: %s\n", saved ? "saved" : "NOT saved", addr.toString().c_str());
 }
 
 // Before phones could bond, every bond was a scale's: on the first boot with this code
@@ -77,23 +96,23 @@ static void loadScaleAddress() {
   if (!prefs.begin(NVS_NS, false)) return;
   uint8_t rec[7] = {0};
   bool hasKey = prefs.isKey(NVS_KEY);
+  bool oldText = hasKey && prefs.getType(NVS_KEY) == PT_STR;
+  bool migrationCutShort = !hasKey && prefs.isKey(NVS_TMP_KEY);
   size_t n = 0;
-  if (hasKey && prefs.getType(NVS_KEY) == PT_STR) {
+  if (oldText) {
     String old = prefs.getString(NVS_KEY, "");
     rec[0] = prefs.getUChar(OLD_TYPE_KEY, 0);
     if (!blebonds::parseAddrText(old.c_str(), rec + 1)) memset(rec, 0, sizeof rec);
-    prefs.remove(NVS_KEY);
-    if (prefs.putBytes(NVS_KEY, rec, sizeof rec) == sizeof rec) {
-      prefs.remove(OLD_TYPE_KEY);
-      Log.println("[ble] scale address migrated from the old text format");
-    } else {
-      prefs.putString(NVS_KEY, old);
-      Log.println("[ble] scale address migration failed, old text format kept; used for this boot");
-    }
     n = sizeof rec;
   } else if (hasKey) {
     n = prefs.getBytes(NVS_KEY, rec, sizeof rec);
+  } else if (migrationCutShort) {
+    n = prefs.getBytes(NVS_TMP_KEY, rec, sizeof rec);
+    hasKey = n == sizeof rec;
   }
+  if (hasKey && (oldText || migrationCutShort))
+    Log.println(putScaleAddress(prefs, rec) ? "[ble] scale address migrated from the old text format"
+                                            : "[ble] scale address migration not finished, tried again at the next boot");
   prefs.end();
   if (!hasKey) {
     int bonds = NimBLEDevice::getNumBonds();
@@ -189,23 +208,45 @@ class BondKeeper : public NimBLEDeviceCallbacks {
 
 static BondKeeper bondKeeper;
 
-void bleBegin() {
-  if (started.load(std::memory_order_acquire)) return;
+static std::atomic<bool> beginFailed{false};
+
+// NimBLEDevice::init() returns false before the host exists; any other NimBLE call would
+// then assert. The controller goes first: Wi-Fi sleep cannot be off while it is on.
+static void undoFailedInit() {
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) esp_bt_controller_disable();
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) esp_bt_controller_deinit();
+  WiFi.setSleep(false);
+}
+
+static bool beginOnce() {
+  // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
+  WiFi.setSleep(true);
+  NimBLEDevice::setDeviceCallbacks(&bondKeeper);
+  if (!NimBLEDevice::init("Discreet")) {
+    undoFailedInit();
+    Log.println("[ble] Bluetooth failed to start, off until the next power-on");
+    return false;
+  }
+  NimBLEDevice::setMTU(247);
+  NimBLEDevice::setSecurityAuth(true, false, true);
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+  loadScaleAddress();
+  if (bluetoothOnlyEnabled()) bleLinkRegister();
+  Log.printf("[ble] started, %d bond(s)\n", NimBLEDevice::getNumBonds());
+  return true;
+}
+
+bool bleBegin() {
+  if (bleStarted()) return true;
   xSemaphoreTake(beginLock, portMAX_DELAY);
-  if (!started.load(std::memory_order_relaxed)) {
-    // ESP-IDF coexistence refuses Bluetooth with Wi-Fi sleep off
-    WiFi.setSleep(true);
-    NimBLEDevice::setDeviceCallbacks(&bondKeeper);
-    NimBLEDevice::init("Discreet");
-    NimBLEDevice::setMTU(247);
-    NimBLEDevice::setSecurityAuth(true, false, true);
-    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
-    loadScaleAddress();
-    if (bluetoothOnlyEnabled()) bleLinkRegister();
-    started.store(true, std::memory_order_release);
-    Log.printf("[ble] started, %d bond(s)\n", NimBLEDevice::getNumBonds());
+  if (!bleStarted() && !bleFailed()) {
+    if (beginOnce()) started.store(true, std::memory_order_release);
+    else beginFailed.store(true, std::memory_order_release);
   }
   xSemaphoreGive(beginLock);
+  return bleStarted();
 }
 
 bool bleStarted() { return started.load(std::memory_order_acquire); }
+
+bool bleFailed() { return beginFailed.load(std::memory_order_acquire); }

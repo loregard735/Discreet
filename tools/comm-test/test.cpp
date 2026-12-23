@@ -168,6 +168,24 @@ int main() {
     CHECK(p.read == MAIN && p.removeTmp && !p.keepBadMain);
     CHECK(!bootPlan(MAIN_MISSING, true, true).keepBadMain);
   }
+  {
+    using namespace cfgfile;
+    CHECK(fileState(true, false, false) == PRESENT);
+    CHECK(fileState(false, true, true) == MISSING);
+    CHECK(fileState(false, true, false) == SD_UNSURE);
+    CHECK(fileState(false, false, true) == SD_UNSURE);
+    CHECK(fileState(false, false, false) == SD_UNSURE);
+
+    CHECK(checkSsid(PRESENT, true, true, true, false) == SSID_OK);
+    CHECK(checkSsid(PRESENT, true, true, false, true) == SSID_OK);
+    CHECK(checkSsid(PRESENT, true, true, true, true) == SSID_EMPTY);
+    CHECK(checkSsid(PRESENT, false, false, true, true) == SSID_OK);
+    CHECK(checkSsid(MISSING, false, false, true, false) == SSID_OK);
+    CHECK(checkSsid(MISSING, false, false, false, true) == SSID_OK);
+    CHECK(checkSsid(MISSING, false, true, true, false) == SSID_OK);
+    CHECK(checkSsid(MISSING, false, true, false, true) == SSID_WOULD_BE_LOST);
+    CHECK(checkSsid(MISSING, false, true, true, true) == SSID_WOULD_BE_LOST);
+  }
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all passed\n");
   return 0;

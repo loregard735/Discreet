@@ -135,8 +135,6 @@ bool bluetoothOnlyEnabled() { return bluetoothOnlyAfterS > 0; }
 
 unsigned long bluetoothSwitchMs() { return bluetoothOnlyEnabled() ? bluetoothOnlyAfterS * 1000UL : 0; }
 
-bool phoneBluetoothStarted() { return phoneStarted; }
-
 unsigned long scaleSearchStartMs() { return blepolicy::scaleSearchStartMs(bluetoothOnlyAfterS, WIFI_ONLY_MS); }
 
 bool wifiWindowClosed() { return wifiClosed; }
@@ -177,14 +175,18 @@ static void wifiClose() {
   WiFi.mode(WIFI_OFF);
 }
 
-static void markPhoneStartedSoWifiRequestsAreKept() { phoneStarted = true; }
-
 void wifiWindowLoop() {
   if (!bluetoothOnlyEnabled()) return;
   uint32_t now = millis();
-  if (extendRequested) {
+  if (switchFailed && bleLinkHasAdvertised() && !otaActive) {
+    phoneStarted = true;
+    switchFailed = false;
+    Log.println("[wifi] Bluetooth for the phone started late: Wi-Fi off now");
+    wifiClose();
+    return;
+  }
+  if (extendRequested && phoneStarted) {
     extendRequested = false;
-    if (!phoneStarted) return;
     reopenedAtMs = now;
     if (wifiClosed) wifiReopen(now);
     return;
@@ -195,15 +197,13 @@ void wifiWindowLoop() {
     wifiClose();
     return;
   }
-  bleBegin();
-  markPhoneStartedSoWifiRequestsAreKept();
-  if (!bleLinkBegin()) {
-    phoneStarted = false;
+  if (!bleBegin() || !bleLinkBegin()) {
     switchFailed = true;
-    Log.printf("[wifi] %d s after power-on: Bluetooth for the phone did not start, Wi-Fi stays on\n",
+    Log.printf("[wifi] %d s after power-on: Bluetooth for the phone is not up, Wi-Fi stays on until it is\n",
                bluetoothOnlyAfterS);
     return;
   }
+  phoneStarted = true;
   Log.printf("[wifi] %d s after power-on: Wi-Fi off, Bluetooth for the phone on\n", bluetoothOnlyAfterS);
   wifiClose();
 }

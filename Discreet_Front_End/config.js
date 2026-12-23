@@ -1,10 +1,24 @@
 // Load config when page opens
 window.addEventListener("load", loadConfig);
 
+let configLoaded = false;
+
+function showStatus(message) {
+  const status = document.getElementById("configStatus");
+  if (status) status.textContent = message;
+}
+
+async function failOnErrorStatus(response) {
+  if (response.ok) return response;
+  const reason = await response.text().catch(() => "");
+  throw new Error(reason || `HTTP ${response.status}`);
+}
+
 
 function loadConfig() {
 
   fetch("/getConfig")
+    .then(failOnErrorStatus)
     .then(response => response.json())
     .then(data => {
 
@@ -56,15 +70,22 @@ function loadConfig() {
       document.getElementById("bluetoothOnlyAfterS").value =
         data.bluetoothOnlyAfterS ?? 0;
 
+      configLoaded = true;
+      document.getElementById("saveButton").disabled = false;
+      showStatus("");
+
     })
     .catch(error => {
       console.log("Config load failed:", error);
+      showStatus(`Could not load the configuration: ${error.message}. Reload the page to try again; saving is off until it loads.`);
     });
 
 }
 
 
 function saveConfig() {
+
+  if (!configLoaded) return;
 
   let config = {
 
@@ -136,13 +157,16 @@ function saveConfig() {
     body: JSON.stringify(config)
 
   })
-  .then(response => {
+  .then(failOnErrorStatus)
+  .then(() => {
     console.log("Config saved");
+    showStatus("");
     alert("Configuration Saved");
   })
   .catch(error => {
     console.log("Save failed:", error);
-    alert("Save Failed");
+    showStatus(`Save failed: ${error.message}`);
+    alert(`Save Failed: ${error.message}`);
   });
 
 }

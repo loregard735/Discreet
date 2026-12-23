@@ -10,6 +10,22 @@ inline Source readFrom(bool mainExists, bool tmpExists) {
   return mainExists ? MAIN : tmpExists ? TMP : NONE;
 }
 
+// "Missing" must be certain: an SD card that does not answer also fails every lookup.
+enum FileState { PRESENT, MISSING, SD_UNSURE };
+
+inline FileState fileState(bool statOk, bool statSaysNoSuchFile, bool rootOpens) {
+  if (statOk) return PRESENT;
+  return statSaysNoSuchFile && rootOpens ? MISSING : SD_UNSURE;
+}
+
+enum SsidCheck { SSID_OK, SSID_EMPTY, SSID_WOULD_BE_LOST };
+
+inline SsidCheck checkSsid(FileState config, bool stored, bool inUse, bool posted, bool postedEmpty) {
+  if (posted && !postedEmpty) return SSID_OK;
+  if (config == MISSING) return inUse ? SSID_WOULD_BE_LOST : SSID_OK;
+  return posted && stored ? SSID_EMPTY : SSID_OK;
+}
+
 struct BootPlan {
   Source read;
   bool restoreTmp;

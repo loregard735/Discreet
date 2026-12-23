@@ -249,11 +249,11 @@ static void scaleCleanup() {
   scaleWeight = 0;
 }
 
-static void startScaleBle() {
+static bool startScaleBle() {
   Log.printf("Scale: starting search (%s)\n", scaleSearchRequested             ? "asked on the web page"
                                                : scaleSearchStartMs() < WIFI_ONLY_MS ? "Bluetooth switch time"
                                                                                      : "warm-up time over");
-  bleBegin();
+  if (!bleBegin()) return false;
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScaleScanCallbacks());
   const uint16_t listenAllTheTimeMs = 100;
@@ -268,6 +268,7 @@ static void startScaleBle() {
   scan->setDuplicateFilter(0);
   scan->setMaxResults(0);
   scaleBleStarted = true;
+  return true;
 }
 
 void scaleTask(void* param) {
@@ -281,11 +282,11 @@ void scaleTask(void* param) {
     }
     if (!scaleBleStarted) {
       tareRequested = false;
-      if (!bleScaleOn || inSteamMode() || (millis() < scaleSearchStartMs() && !scaleSearchRequested)) {
+      if (bleFailed() || !bleScaleOn || inSteamMode() || (millis() < scaleSearchStartMs() && !scaleSearchRequested)) {
         vTaskDelay(pdMS_TO_TICKS(200));
         continue;
       }
-      startScaleBle();
+      if (!startScaleBle()) continue;
     }
     if (!bleScaleOn) {
       if (NimBLEDevice::getScan()->isScanning()) NimBLEDevice::getScan()->stop();

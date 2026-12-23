@@ -45,38 +45,31 @@ static bool endsWith(const std::string &s, const char *suffix) {
 }
 
 static void sendFileLockingPerSlice(const comm::Response &r) {
-  size_t size = 0;
-  bool found;
-  {
-    SdLock lock;
-    File f = SD.open(r.file.c_str());
-    found = f && !f.isDirectory();
-    if (found) size = f.size();
-    if (f) f.close();
-  }
-  if (!found) {
-    server.send(404, "text/plain", "File Not Found");
-    return;
-  }
   std::unique_ptr<uint8_t[]> block(new (std::nothrow) uint8_t[SLICE]);
   if (!block) {
     server.send(503, "text/plain", "busy");
     return;
   }
+  const FileSlice first = readFileSlice(r.file.c_str(), 0, block.get(), SLICE);
+  if (!first.found) {
+    server.send(404, "text/plain", "File Not Found");
+    return;
+  }
+  if (first.fileSize && !first.got) {
+    server.send(503, "text/plain", "SD error");
+    return;
+  }
   if (endsWith(r.file, ".gz") && r.type != "application/x-gzip" && r.type != "application/octet-stream")
     server.sendHeader("Content-Encoding", "gzip");
-  server.setContentLength(size);
+  server.setContentLength(first.fileSize);
   server.send(r.status, r.type.c_str(), "");
   WiFiClient client = server.client();
   comm::copySlices(
-      size, block.get(), SLICE,
+      first.fileSize, block.get(), SLICE,
       [&](size_t off, uint8_t *buf, size_t want) -> size_t {
-        SdLock lock;
-        File f = SD.open(r.file.c_str());
-        if (!f) return 0;
-        size_t got = f.seek(off) ? f.read(buf, want) : 0;
-        f.close();
-        return got;
+        if (off == 0) return first.got;
+        FileSlice next = readFileSlice(r.file.c_str(), off, buf, want);
+        return next.fileSize == first.fileSize ? next.got : 0;
       },
       [&](const uint8_t *buf, size_t n) { return client.write(buf, n) == n; });
 }

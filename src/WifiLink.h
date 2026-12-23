@@ -13,7 +13,6 @@ void otaBegin();
 extern int bluetoothOnlyAfterS;
 bool bluetoothOnlyEnabled();
 unsigned long bluetoothSwitchMs();
-bool phoneBluetoothStarted();
 
 unsigned long scaleSearchStartMs();
 

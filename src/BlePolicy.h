@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 #include "BleProtocol.h"
 
@@ -20,8 +21,9 @@ inline uint32_t elapsedSince(uint32_t nowMs, uint32_t thenMs) {
 class PairingWindow {
  public:
   explicit PairingWindow(uint32_t windowMs) : windowMs_(windowMs) {}
+  // May be called again to move the opening; a window that already closed stays closed.
   void start(uint32_t nowMs) {
-    if (started_.load(std::memory_order_acquire)) return;
+    if (started_.load(std::memory_order_acquire)) open(nowMs);
     startMs_.store(nowMs, std::memory_order_relaxed);
     started_.store(true, std::memory_order_release);
   }
@@ -75,9 +77,36 @@ inline bool liveDue(uint32_t nowMs, uint32_t lastMs, bool extracting) {
   return nowMs - lastMs >= livePeriodMs(extracting);
 }
 
-inline bool refuseStore(bool phoneLink, bool windowOpen, bool keyRecord, bool alreadyRefused) {
-  return phoneLink && (alreadyRefused || (keyRecord && !windowOpen));
+struct StoreLink {
+  bool phone;
+  bool alreadyRefused;
+};
+
+// links: every link whose peer address matches the record's. Two can share an address.
+inline bool refuseStore(const StoreLink *links, int count, bool windowOpen, bool keyRecord) {
+  for (int i = 0; i < count; i++)
+    if (links[i].phone && (links[i].alreadyRefused || (keyRecord && !windowOpen))) return true;
+  return false;
 }
+
+// The host writes a pairing's keys and reports its encryption back to back, so the next
+// authentication from that peer is the link whose keys were refused. Host task only.
+class RefusedPairing {
+ public:
+  void keysRefused(const uint8_t peer[6]) {
+    memcpy(peer_, peer, 6);
+    pending_ = true;
+  }
+  bool takeIfFrom(const uint8_t idAddr[6], const uint8_t overTheAirAddr[6]) {
+    bool from = pending_ && (memcmp(peer_, idAddr, 6) == 0 || memcmp(peer_, overTheAirAddr, 6) == 0);
+    pending_ = false;
+    return from;
+  }
+
+ private:
+  uint8_t peer_[6] = {0};
+  bool pending_ = false;
+};
 
 constexpr uint32_t kRedialBackoffMs = 60000;
 
@@ -97,8 +126,9 @@ inline Admit admitPhone(int phoneLinks, bool samePhoneAsHeld, bool refusedRedial
 
 inline bool shouldBackoffBusyPhone(Admit a, bool samePhoneAsHeld) { return a == Admit::REFUSE_BUSY && !samePhoneAsHeld; }
 
-// Returns whether the busy backoff stays.
-inline bool clearBackoffWhenHeldPhoneLeft(bool backoffOn, bool heldPhoneLeft) { return backoffOn && !heldPhoneLeft; }
+inline bool busyBackoffStays(bool backoffOn, bool heldPhoneLeft, int currentLinks) {
+  return backoffOn && !heldPhoneLeft && currentLinks > 0;
+}
 
 enum class Provisional { WAIT, REPLACE_HELD_NOW, DROP };
 

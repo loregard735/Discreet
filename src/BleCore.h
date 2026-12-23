@@ -2,9 +2,11 @@
 
 #include <NimBLEDevice.h>
 
-void bleBegin();
+// Starts NimBLE once, from any task. A failure is final until the next power-on.
+bool bleBegin();
 
 bool bleStarted();
+bool bleFailed();
 
 bool bleIsScaleAddress(const NimBLEAddress& addr);
 void bleRememberScale(const NimBLEAddress& addr);

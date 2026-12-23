@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 
+#include "ConfigRecovery.h"
+
 extern bool configLoaded;   // config.json was read from the SD card
 
 static const char *const CONFIG_PATH = "/config.json";
@@ -14,13 +16,16 @@ struct ConfigDoc : DynamicJsonDocument {
   ConfigDoc() : DynamicJsonDocument(CONFIG_DOC_SIZE) {}
 };
 
-// Both under SdLock. The file to read the config from (config.tmp if a replace stopped
-// between remove and rename), or nullptr if there is none.
-const char *configReadPath();
-// Renames a lone config.tmp back to config.json before a write truncates it. False if it is still lone.
-bool configRestoreTmp();
-// Under SdLock.
-bool configReplace(const JsonDocument &doc);
+// All three under SdLock. configFind: path is the file to read the config from (config.tmp
+// if a replace stopped between remove and rename), valid only when the result is PRESENT.
+cfgfile::FileState configFind(const char *&path);
+// The state of config.json after renaming a lone config.tmp back to it.
+cfgfile::FileState configRestoreTmp();
+
+enum ConfigWrite { CONFIG_WRITTEN, CONFIG_SD_UNSURE, CONFIG_WRITE_FAILED };
+// whenRead: the state of config.json when doc was merged from it. Nothing is written if it
+// is no longer that, so a file that failed to show up earlier is never overwritten.
+ConfigWrite configReplace(const JsonDocument &doc, cfgfile::FileState whenRead);
 
 void startSD();
 void loadSDConfig();

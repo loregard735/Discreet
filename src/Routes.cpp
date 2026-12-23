@@ -104,13 +104,53 @@ static Response handleRoot(const Request &) {
   return fileResponse(app ? "/app.html" : "/index.html", "text/html");
 }
 
+static bool readWhole(const char *path, std::string &out) {
+  File f = SD.open(path);
+  if (!f) return false;
+  size_t n = f.size();
+  out.resize(n);
+  bool ok = f.read((uint8_t *)&out[0], n) == n;
+  f.close();
+  return ok;
+}
+
+static Response configInUse() {
+  StaticJsonDocument<512> doc;
+  bool read = runInLoop([&] {
+    doc["ssid"] = ssid.c_str();
+    doc["password"] = password.c_str();
+    doc["Kp"] = Kp;
+    doc["Ki"] = Ki;
+    doc["Kd"] = Kd;
+    doc["setpoint"] = setpointBoot - offset;
+    doc["offset"] = offset;
+    doc["targetWeight"] = targetWeight;
+    doc["weightOffset"] = weightOffset;
+    doc["steamSetpoint"] = steamSetpoint - offset;
+    doc["shotBoost"] = shotBoostC;
+    doc["shotBoostSecs"] = shotBoostSecs;
+    doc["PIDonly"] = PIDonly;
+    doc["bleScale"] = (bool)bleScaleOn;
+    doc["weightStop"] = (bool)weightStopOn;
+    doc["bluetoothOnlyAfterS"] = bluetoothOnlyAfterS;
+  });
+  return read ? json(doc) : busy();
+}
+
 static Response handleGetConfig(const Request &) {
-  const char *path;
   {
     SdLock lock;
-    path = configReadPath();
+    const char *path;
+    cfgfile::FileState found = configFind(path);
+    if (found == cfgfile::SD_UNSURE) return text(503, "SD error, config.json not read");
+    if (found == cfgfile::PRESENT) {
+      Response r;
+      r.type = "application/json";
+      if (!readWhole(path, r.body)) return text(503, "SD error, config.json not read");
+      return r;
+    }
   }
-  return fileResponse(path ? path : CONFIG_PATH, "application/json");
+  return configInUse();
 }
 
 static bool applyAndVoidPendingRecipeWrite(const std::function<void()> &apply) {
@@ -153,16 +193,24 @@ static Response handleSaveConfig(const Request &req) {
 
   ConfigDoc merged;
   if (!merged.capacity()) return busy();
+  cfgfile::FileState found;
   {
     SdLock lock;
-    if (!configRestoreTmp()) return text(503, "config.json missing and config.tmp not restorable, nothing saved");
-    if (SD.exists(CONFIG_PATH)) {
+    found = configRestoreTmp();
+    if (found == cfgfile::SD_UNSURE) return text(503, "SD error, nothing saved");
+    if (found == cfgfile::PRESENT) {
       File in = SD.open(CONFIG_PATH, FILE_READ);
       if (!in) return text(503, "config.json unreadable, nothing saved");
       DeserializationError e = deserializeJson(merged, in);
       in.close();
       if (e || !merged.is<JsonObject>()) return text(503, "config.json unreadable, nothing saved");
     }
+  }
+  bool postedEmpty = !*(doc["ssid"] | ""), stored = *(merged["ssid"] | "");
+  switch (cfgfile::checkSsid(found, stored, ssid.length() > 0, doc.containsKey("ssid"), postedEmpty)) {
+    case cfgfile::SSID_OK: break;
+    case cfgfile::SSID_EMPTY: return text(400, "Empty SSID, nothing saved");
+    case cfgfile::SSID_WOULD_BE_LOST: return text(503, "config.json missing and no SSID sent, nothing saved");
   }
   if (!merged.is<JsonObject>()) merged.to<JsonObject>();
   for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
@@ -192,7 +240,11 @@ static Response handleSaveConfig(const Request &req) {
 
   {
     SdLock lock;
-    if (!configReplace(merged)) return text(500, "Write failed");
+    switch (configReplace(merged, found)) {
+      case CONFIG_WRITTEN: break;
+      case CONFIG_SD_UNSURE: return text(503, "SD error, in use until power-off but not saved");
+      case CONFIG_WRITE_FAILED: return text(500, "Write failed");
+    }
   }
 
   Log.println(fixed ? "Config saved (some values reset to defaults)" : "Config saved");

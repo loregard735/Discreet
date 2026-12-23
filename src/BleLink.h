@@ -13,6 +13,8 @@ void bleLinkRegister();
 // cannot reach the board over Bluetooth yet (the task keeps retrying advertising).
 bool bleLinkBegin();
 
+bool bleLinkHasAdvertised();
+
 TaskHandle_t bleLinkTaskHandle();
 
 // Bumped whenever the recipe, active profile, config, manual or steam mode changes; the live

@@ -1,6 +1,7 @@
 #include "BleBonds.h"
 #include "BlePolicy.h"
 #include "BleProtocol.h"
+#include "PhonePeers.h"
 #include "Request.h"
 #include <cmath>
 #include <cstdio>
@@ -416,6 +417,10 @@ int main() {
     CHECK(!w.open(59999));
     w.start(700000);
     CHECK(!w.open(700000));
+    PairingWindow retried(600000);
+    retried.start(60000);
+    retried.start(500000);
+    CHECK(!retried.open(499999) && retried.open(1099999) && !retried.open(1100000));
     PairingWindow late(600000);
     late.start(0xFFFFF000u);
     CHECK(late.open(0xFFFFF000u));
@@ -425,6 +430,10 @@ int main() {
     PairingWindow none(0);
     none.start(0);
     CHECK(!none.open(0));
+    PairingWindow expiredUnseen(600000);
+    expiredUnseen.start(1000);
+    expiredUnseen.start(700000);
+    CHECK(!expiredUnseen.open(700001));
 
     CHECK(clampBluetoothOnlyAfterS(0) == 0);
     CHECK(clampBluetoothOnlyAfterS(-5) == 0);
@@ -465,12 +474,31 @@ int main() {
     CHECK(liveDue(10, 0xFFFFFFD0u, true));
     CHECK(!liveDue(10, 0xFFFFFFD0u, false));
 
-    CHECK(!refuseStore(false, false, true, true));
-    CHECK(!refuseStore(true, true, true, false));
-    CHECK(refuseStore(true, false, true, false));
-    CHECK(!refuseStore(true, false, false, false));
-    CHECK(refuseStore(true, true, false, true));
-    CHECK(refuseStore(true, false, false, true));
+    auto refuseOne = [](bool phone, bool refused, bool windowOpen, bool key) {
+      StoreLink l{phone, refused};
+      return refuseStore(&l, 1, windowOpen, key);
+    };
+    CHECK(!refuseOne(false, true, false, true));
+    CHECK(!refuseOne(true, false, true, true));
+    CHECK(refuseOne(true, false, false, true));
+    CHECK(!refuseOne(true, false, false, false));
+    CHECK(refuseOne(true, true, true, false));
+    CHECK(refuseOne(true, true, false, false));
+    CHECK(!refuseStore(nullptr, 0, false, true));
+    const StoreLink refusedBehindProvisional[] = {{true, false}, {true, true}};
+    CHECK(refuseStore(refusedBehindProvisional, 2, false, false));
+    const StoreLink scaleThenPhone[] = {{false, false}, {true, false}};
+    CHECK(refuseStore(scaleThenPhone, 2, false, true));
+
+    const uint8_t s[6] = {1, 2, 3, 4, 5, 6}, other[6] = {6, 5, 4, 3, 2, 1};
+    RefusedPairing rp;
+    CHECK(!rp.takeIfFrom(s, s));
+    rp.keysRefused(s);
+    CHECK(rp.takeIfFrom(s, other) && !rp.takeIfFrom(s, other));
+    rp.keysRefused(s);
+    CHECK(rp.takeIfFrom(other, s));
+    rp.keysRefused(s);
+    CHECK(!rp.takeIfFrom(other, other) && !rp.takeIfFrom(s, s));
 
     CHECK(elapsedSince(1000, 400) == 600);
     CHECK(elapsedSince(400, 1000) == 0);
@@ -554,9 +582,102 @@ int main() {
     CHECK(replaceHeldOnlyOnceEncryptedAndBonded(false, false, kEncryptGraceMs) == Provisional::DROP);
     CHECK(replaceHeldOnlyOnceEncryptedAndBonded(true, true, 0) == Provisional::REPLACE_HELD_NOW);
     CHECK(replaceHeldOnlyOnceEncryptedAndBonded(true, false, 0) == Provisional::DROP);
-    CHECK(clearBackoffWhenHeldPhoneLeft(true, false) && !clearBackoffWhenHeldPhoneLeft(true, true) && !clearBackoffWhenHeldPhoneLeft(false, false));
+    CHECK(busyBackoffStays(true, false, 1) && !busyBackoffStays(true, false, 0));
+    CHECK(!busyBackoffStays(true, true, 1) && !busyBackoffStays(false, false, 1));
     CHECK(shouldAdvertise(0) && shouldAdvertise(1) && !shouldAdvertise(2) && !shouldAdvertise(3));
     CHECK(kRedialBackoffMs == 60000);
+  }
+
+  {
+    using namespace blepolicy;
+    using blepeers::PeerState;
+    using blepeers::Stamp;
+    struct NoLock { void enter() {} void exit() {} };
+    using Table = blepeers::PhonePeerTable<NoLock, 3>;
+    const uint8_t S[6] = {1, 2, 3, 4, 5, 6}, B[6] = {9, 9, 9, 9, 9, 9};
+    Admit a;
+    bool flag;
+    PeerState p;
+
+    {
+      Table t;
+      RefusedPairing refused;
+      Stamp held = t.connectedFromHostTask(10, S, 23, 1000, a);
+      CHECK(a == Admit::ACCEPT);
+      Stamp prov = t.connectedFromHostTask(11, S, 23, 2000, a);
+      CHECK(a == Admit::PROVISIONAL);
+      const StoreLink both[] = {{true, t.refusedFromHostTask(11)}, {true, t.refusedFromHostTask(10)}};
+      CHECK(refuseStore(both, 2, false, true));
+      refused.keysRefused(S);
+      CHECK(refused.takeIfFrom(S, S));
+      t.refuseFromHostTask(10, 3000, flag);
+      t.securityFromHostTask(10, true, true, flag);
+      CHECK(flag);
+      CHECK(t.currentForBleTask(held, p) && p.refused && p.encrypted && p.bonded);
+      CHECK(t.currentForBleTask(prov, p) && !p.refused);
+    }
+    {
+      Table t;
+      Stamp held = t.connectedFromHostTask(10, S, 23, 1000, a);
+      t.securityFromHostTask(10, true, true, flag);
+      Stamp prov = t.connectedFromHostTask(11, S, 23, 2000, a);
+      CHECK(t.refuseFromHostTask(11, 3000, flag).valid() && !flag);
+      t.securityFromHostTask(11, true, true, flag);
+      CHECK(flag);
+      CHECK(t.currentForBleTask(prov, p) && p.refused);
+      CHECK(t.currentForBleTask(held, p) && !p.refused && !p.replaced);
+      t.disconnectedFromHostTask(11);
+      t.disconnectedFromHostTask(10);
+      t.connectedFromHostTask(12, S, 23, 4000, a);
+      CHECK(a == Admit::ACCEPT);
+    }
+    {
+      Table t;
+      t.connectedFromHostTask(10, S, 23, 1000, a);
+      t.refuseFromHostTask(10, 2000, flag);
+      t.disconnectedFromHostTask(10);
+      t.connectedFromHostTask(11, S, 23, 3000, a);
+      CHECK(a == Admit::DROP_REFUSED);
+      CHECK(!t.refuseFromHostTask(99, 3000, flag).valid());
+    }
+    {
+      Table t;
+      t.connectedFromHostTask(10, S, 23, 1000, a);
+      Stamp newer = t.connectedFromHostTask(11, S, 23, 2000, a);
+      t.connectedFromHostTask(12, B, 23, 2500, a);
+      CHECK(a == Admit::REFUSE_BUSY);
+      t.disconnectedFromHostTask(10);
+      CHECK(t.currentForBleTask(newer, p) && !p.provisional && p.connectedMs == 2000);
+      t.connectedFromHostTask(13, S, 23, 3000, a);
+      CHECK(a == Admit::PROVISIONAL);
+      t.disconnectedFromHostTask(13);
+      CHECK(t.currentForBleTask(newer, p) && !p.provisional);
+      t.connectedFromHostTask(14, B, 23, 3500, a);
+      CHECK(a == Admit::REFUSE_BUSY);
+      t.disconnectedFromHostTask(11);
+      t.connectedFromHostTask(15, B, 23, 4000, a);
+      CHECK(a == Admit::ACCEPT);
+    }
+    {
+      Table t;
+      Stamp old = t.connectedFromHostTask(10, S, 23, 1000, a);
+      Stamp newer = t.connectedFromHostTask(11, S, 23, 2000, a);
+      CHECK(t.promoteForBleTask(newer) && !t.promoteForBleTask(newer));
+      CHECK(t.currentForBleTask(old, p) && p.replaced);
+      t.disconnectedFromHostTask(10);
+      CHECK(t.currentForBleTask(newer, p) && !p.replaced && !p.provisional);
+    }
+  }
+
+  {
+    using namespace bleproto;
+    Reassembler r;
+    std::string part(240, 'x');
+    CHECK(add(r, frame(1, 0, false, "POST /x\n"), 0) == Reassembler::MORE);
+    for (uint16_t i = 1; i <= 170; i++) add(r, frame(1, i, false, part), 0);
+    CHECK(r.text().capacity() > 40000);
+    CHECK(r.poll(kChunkTimeoutMs + 1000));
+    CHECK(r.text().capacity() < 64);
   }
 
   {

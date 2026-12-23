@@ -1,6 +1,7 @@
 #include "LoopBridge.h"
 
 #include <atomic>
+#include <new>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -16,6 +17,7 @@ struct Job {
   std::function<void()> fn;
   SemaphoreHandle_t done;
   std::atomic<uint8_t> state{JOB_PENDING};
+  bool completed = false;
 };
 
 const UBaseType_t QUEUE_LEN = 8;
@@ -29,13 +31,25 @@ void destroy(Job *job) {
   delete job;
 }
 
+bool completes(const std::function<void()> &fn) {
+  try {
+    fn();
+    return true;
+  } catch (const std::bad_alloc &) {
+    return false;
+  }
+}
+
+bool collect(Job *job) {
+  bool completed = job->completed;
+  destroy(job);
+  return completed;
+}
+
 }
 
 bool runInLoop(std::function<void()> fn, uint32_t timeoutMs) {
-  if (xTaskGetCurrentTaskHandle() == loopTaskHandle) {
-    fn();
-    return true;
-  }
+  if (xTaskGetCurrentTaskHandle() == loopTaskHandle) return completes(fn);
   Job *job = new Job;
   job->fn = std::move(fn);
   job->done = xSemaphoreCreateBinary();
@@ -47,16 +61,12 @@ bool runInLoop(std::function<void()> fn, uint32_t timeoutMs) {
     destroy(job);
     return false;
   }
-  if (xSemaphoreTake(job->done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE) {
-    destroy(job);
-    return true;
-  }
+  if (xSemaphoreTake(job->done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE) return collect(job);
   uint8_t expected = JOB_PENDING;
   if (job->state.compare_exchange_strong(expected, JOB_CANCELLED)) return false;
   // loop() already started it: fn holds references into this frame, wait it out.
   xSemaphoreTake(job->done, portMAX_DELAY);
-  destroy(job);
-  return true;
+  return collect(job);
 }
 
 void loopRunQueued() {
@@ -70,7 +80,7 @@ void loopRunQueued() {
       destroy(job);
       continue;
     }
-    job->fn();
+    job->completed = completes(job->fn);
     ran++;
     xSemaphoreGive(job->done);
   }

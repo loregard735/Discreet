@@ -129,7 +129,7 @@ class Reassembler {
     muted_ = true;
     mutedId_ = id;
     active_ = false;
-    text_.clear();
+    std::string().swap(text_);
   }
 
   std::string text_;

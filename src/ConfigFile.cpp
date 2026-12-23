@@ -3,9 +3,11 @@
 #include <SD.h>
 #include <SPI.h>
 #include <atomic>
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 #include "BleLink.h"
-#include "ConfigRecovery.h"
 #include "BlePolicy.h"
 #include "BleScale.h"
 #include "Buzzer.h"
@@ -19,6 +21,8 @@
 
 bool configLoaded = false;
 
+#define SD_MOUNT "/sd"
+
 static bool recipeDirty = false;
 static unsigned long recipeChangedAt = 0;
 static std::atomic<uint32_t> configGeneration{0};
@@ -26,7 +30,7 @@ static std::atomic<uint32_t> configGeneration{0};
 void startSD(){
   SdLock lock;
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-  if (!SD.begin(SD_CS)) {
+  if (!SD.begin(SD_CS, SPI, 4000000, SD_MOUNT)) {
     Log.println("SD card initialization failed!");
     beepBuzzer(3,1000,200);
   } else {
@@ -131,18 +135,41 @@ void loadSDConfig() {
   delay(200);
 }
 
-const char *configReadPath() {
-  switch (cfgfile::readFrom(SD.exists(CONFIG_PATH), SD.exists(CONFIG_TMP_PATH))) {
-    case cfgfile::MAIN: return CONFIG_PATH;
-    case cfgfile::TMP: return CONFIG_TMP_PATH;
-    default: return nullptr;
-  }
+static cfgfile::FileState stateOnCard(const char *path) {
+  char full[32];
+  snprintf(full, sizeof(full), SD_MOUNT "%s", path);
+  struct stat st;
+  errno = 0;
+  bool ok = stat(full, &st) == 0;
+  bool noSuchFile = !ok && errno == ENOENT;
+  DIR *root = ok ? nullptr : opendir(SD_MOUNT "/");
+  if (root) closedir(root);
+  return cfgfile::fileState(ok, noSuchFile, root != nullptr);
 }
 
-bool configReplace(const JsonDocument &doc) {
+cfgfile::FileState configFind(const char *&path) {
+  path = CONFIG_PATH;
+  cfgfile::FileState s = stateOnCard(path);
+  if (s != cfgfile::MISSING) return s;
+  path = CONFIG_TMP_PATH;
+  return stateOnCard(path);
+}
+
+cfgfile::FileState configRestoreTmp() {
+  const char *path;
+  cfgfile::FileState s = configFind(path);
+  if (s != cfgfile::PRESENT || path == CONFIG_PATH) return s;
+  bool ok = SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
+  Log.printf("[cfg] config.json missing: config.tmp %s\n", ok ? "restored as config.json" : "could not be renamed");
+  return ok ? cfgfile::PRESENT : cfgfile::SD_UNSURE;
+}
+
+ConfigWrite configReplace(const JsonDocument &doc, cfgfile::FileState whenRead) {
+  if (doc.overflowed()) return CONFIG_WRITE_FAILED;
+  if (whenRead == cfgfile::SD_UNSURE || configRestoreTmp() != whenRead) return CONFIG_SD_UNSURE;
   size_t want = measureJsonPretty(doc);
   File out = SD.open(CONFIG_TMP_PATH, FILE_WRITE);
-  if (!out) return false;
+  if (!out) return CONFIG_WRITE_FAILED;
   size_t wrote = serializeJsonPretty(doc, out);
   out.close();
   File check = SD.open(CONFIG_TMP_PATH, FILE_READ);
@@ -150,16 +177,10 @@ bool configReplace(const JsonDocument &doc) {
   if (check) check.close();
   if (wrote != want || onCard != want) {
     SD.remove(CONFIG_TMP_PATH);
-    return false;
+    return CONFIG_WRITE_FAILED;
   }
-  return SD.remove(CONFIG_PATH) && SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
-}
-
-bool configRestoreTmp() {
-  if (SD.exists(CONFIG_PATH) || !SD.exists(CONFIG_TMP_PATH)) return true;
-  bool ok = SD.rename(CONFIG_TMP_PATH, CONFIG_PATH);
-  Log.printf("[cfg] config.json missing: config.tmp %s\n", ok ? "restored as config.json" : "could not be renamed");
-  return ok;
+  if (whenRead == cfgfile::PRESENT && !SD.remove(CONFIG_PATH)) return CONFIG_WRITE_FAILED;
+  return SD.rename(CONFIG_TMP_PATH, CONFIG_PATH) ? CONFIG_WRITTEN : CONFIG_WRITE_FAILED;
 }
 
 void recipeChanged() {
@@ -190,7 +211,7 @@ static void writeRecipe(const JsonDocument &recipe, const String &summary, uint3
   if (generation != configGeneration) return;
   ConfigDoc doc;
   if (!doc.capacity()) { Log.println("[cfg] recipe not saved: out of memory"); return; }
-  if (!configRestoreTmp()) { Log.println("[cfg] recipe not saved: config.json missing"); return; }
+  if (configRestoreTmp() != cfgfile::PRESENT) { Log.println("[cfg] recipe not saved: config.json missing or SD error"); return; }
   File in = SD.open(CONFIG_PATH, FILE_READ);
   if (!in) { Log.println("[cfg] recipe not saved: no config.json"); return; }
   DeserializationError err = deserializeJson(doc, in);
@@ -199,7 +220,8 @@ static void writeRecipe(const JsonDocument &recipe, const String &summary, uint3
 
   for (JsonPairConst kv : recipe.as<JsonObjectConst>()) doc[kv.key()] = kv.value();
   doc.remove("profile");
-  if (!configReplace(doc)) {
+  if (doc.overflowed()) { Log.println("[cfg] recipe not saved: config.json too large"); return; }
+  if (configReplace(doc, cfgfile::PRESENT) != CONFIG_WRITTEN) {
     Log.println("[cfg] recipe not saved: write failed");
     return;
   }

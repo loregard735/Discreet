@@ -99,8 +99,11 @@ public:
     if (!pending) return;
     saving_ = true;
     if (!storageSubmit([this] {
+          struct ClearOnExit {
+            std::atomic<bool> &flag;
+            ~ClearOnExit() { flag = false; }
+          } clearSaving{saving_};
           save();
-          saving_ = false;
         })) {
       saving_ = false;
       return;

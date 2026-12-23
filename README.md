@@ -233,6 +233,7 @@ Na página de configuração, **Switch to Bluetooth only after (s)** (`bluetooth
 - **Mínimo de 60 s.** `0`, valor negativo ou chave ausente = desligado. De 1 a 59 vale como 60: o Wi-Fi depois de ligar a máquina é o que garante uma gravação OTA mesmo que o Bluetooth dê problema. O máximo é 1000000 s. Um valor que não é inteiro é recusado pelo `/saveConfig` com 400.
 - **Nos primeiros X segundos** o Wi-Fi funciona como sempre. A contagem regressiva aparece só no JSON de `/getValues` (`wifiOffInS`), não na página de status.
 - **Em X segundos** o Wi-Fi desliga, mesmo com a página aberta (uma gravação OTA em andamento termina antes), e a máquina passa a aparecer por Bluetooth para o celular. A máquina continua aquecendo normalmente.
+- **Se o Bluetooth não ligar**, o Wi-Fi continua ligado. Se o anúncio só começar mais tarde, a troca termina nesse momento: o Wi-Fi desliga e os 10 minutos de pareamento contam daí. Se o Bluetooth falhar de vez, o Wi-Fi fica ligado até religar a máquina.
 - **Balança.** Com a opção ligada, a busca da balança começa em X segundos ou em 10 minutos, o que vier primeiro (ou antes, pelo botão de busca da página).
 - **Wi-Fi para OTA.** Depois da troca, `GET /wifi?on=1` por Bluetooth liga o Wi-Fi por 10 minutos (com economia de energia, porque o Bluetooth continua ligado) e responde `{"wifiOffInS": 600}`; um novo pedido recomeça os 10 minutos. Pelo HTTP essa rota responde 403.
 - **Wi-Fi mais lento de achar quando religado.** Com o Bluetooth ligado o Wi-Fi fica em economia de energia (modem sleep) e a placa responde menos a broadcasts, então o celular ou o roteador podem demorar mais para achá-la pela rede.
@@ -248,7 +249,9 @@ Com `bluetoothOnlyAfterS` ligado, depois da troca a máquina aparece por Bluetoo
 - **Pareamento só nos 10 minutos depois da troca.** O celular pode parear durante 10 minutos a partir do momento em que o Wi-Fi desliga (X segundos depois de ligar a máquina). Passou disso, celulares novos são recusados e desconectados. Um celular que já pareou continua conectando normalmente depois da janela. `/wifi?on=1` não reabre o pareamento.
 - **Para parear de novo** (celular novo, ou um que perdeu o pareamento, por exemplo depois de "esquecer dispositivo"): desligue e ligue a máquina e pareie nos 10 minutos depois da troca. Se o celular guardou um pareamento antigo, esqueça o `Discreet` nas configurações de Bluetooth antes.
 - **Três pareamentos guardados:** a balança e dois celulares. Um terceiro celular que pareia apaga o celular mais antigo; a balança nunca é apagada.
-- **Um celular por vez.** Enquanto um celular está conectado a máquina para de anunciar, então um segundo celular normalmente nem a vê; se conseguir conectar, é desconectado. O anúncio volta quando o primeiro celular sai. Uma conexão sem criptografia é derrubada depois de 30 s.
+- **Um celular por vez.** Com um celular conectado a máquina continua anunciando, então outro celular ainda vê o `Discreet`, mas é desconectado logo ao conectar, até o primeiro sair. Uma conexão sem criptografia é derrubada depois de 30 s.
+- **O mesmo celular pode reconectar** enquanto a conexão antiga dele ainda não caiu: a nova substitui a antiga quando estiver criptografada e pareada. "O mesmo" quer dizer o mesmo endereço Bluetooth no ar; um celular que trocou o endereço aleatório conta como outro. O anúncio só para enquanto as duas conexões existem.
+- **Pareamento recusado fora da janela:** o celular é derrubado logo ao conectar durante 60 s, e cada nova tentativa recomeça os 60 s.
 
 ### Cliente de teste no PC
 
@@ -278,6 +281,7 @@ Para quem for escrever o app. A fonte de verdade é `src/BleProtocol.h` (quadros
 - **Resposta.** Texto `<status> <tipo>\n`, zero ou mais linhas `Nome: valor\n` (por exemplo `X-Log-*` em `/logData`), uma linha em branco e o corpo. Assine as notificações da resposta antes de enviar a requisição.
 - **Contrato do cliente.** Uma requisição em andamento por vez: só envie a próxima depois do último pedaço da resposta anterior (ou do erro). Escreva todos os quadros com resposta. Peça MTU 247 antes de leituras grandes. Mantenha as requisições bem abaixo de 48 KB.
 - **Escrever sempre com resposta** (write with response), em todos os quadros: a fila da placa não tem controle de fluxo, e a primeira escrita com resposta (ou assinar uma característica criptografada) é o que faz o Android e o BlueZ começarem o pareamento.
+- **Ver o anúncio não quer dizer que a máquina está livre.** Se a conexão cair logo ao conectar, há outro celular conectado ou o pareamento foi recusado: espere mais de 60 s entre as tentativas.
 - **MTU.** Peça MTU 247 logo depois de conectar. Cada pedaço da resposta leva `MTU − 3 − 4` bytes de dados (240 com MTU 247); use a mesma conta para dividir as requisições.
 - **Pacote ao vivo v1.** 24 bytes little-endian, 5 Hz parado e 20 Hz com extração:
 

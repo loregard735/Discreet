@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <new>
 
@@ -14,6 +15,16 @@ struct SdLock {
   SdLock(const SdLock &) = delete;
   SdLock &operator=(const SdLock &) = delete;
 };
+
+struct FileSlice {
+  bool found = false;
+  size_t fileSize = 0;
+  size_t got = 0;
+};
+
+// Size and bytes come from the same SdLock. The file may be replaced between two slices:
+// stop when fileSize changes (a same-size replacement goes unnoticed).
+FileSlice readFileSlice(const char *path, size_t off, uint8_t *buf, size_t cap);
 
 // Starts the "storage" task. Call once from setup(), after the SD card is up.
 void storageBegin();
