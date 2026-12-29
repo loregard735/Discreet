@@ -353,6 +353,13 @@ The ESP32 runs a local web server with the following endpoints:
 | `Pause` | — | Cut pump power |
 | `Resume` | — | Restore pump power |
 
+### Steam from the machine
+
+Flip the pump switch on, off and on again within 1 second and leave it on: one long beep, and the machine is in steam mode. Three beeps mean the boiler is hot; from then on the pump refills it in short pulses while the wand is open. Switch the pump off to go back to brew mode: two short beeps after 1 second. Steam turned on from the app or the web page also ends when the pump is switched on and then off.
+
+The gesture ([src/SteamSwitch.h](src/SteamSwitch.h)) is tested on the PC with
+`g++ -std=c++17 -Isrc tools/steam-switch-test/test.cpp -o /tmp/ss && /tmp/ss`.
+
 ---
 
 ## Notes

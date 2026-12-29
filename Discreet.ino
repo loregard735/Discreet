@@ -70,6 +70,7 @@ void loop() {
   crumb("stall"); stallIfTestAsked();
 #endif
   crumb("pid"); runPID();
+  crumb("steamswitch"); steamSwitchLoop();
   crumb("steam"); steam();
   crumb("steamtest"); steamTest();
   crumb("dbg"); debugStatus(); logStackHeadroom();

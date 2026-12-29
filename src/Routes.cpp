@@ -371,14 +371,10 @@ static Response handleAdjust(const Request &req) {
       steamMode = false;
     }
     else if (var == "steam") {
-      setpoint = steamSetpoint;
-      if (!steamMode) bumpChangeCounter();
-      steamMode = true;
+      setSteamMode(true);
     }
     else if (var == "stopsteam") {
-      setpoint = brewSetpoint();
-      if (steamMode) bumpChangeCounter();
-      steamMode = false;
+      setSteamMode(false);
     }
     else if (var == "pressuresetpoint") {
       pressuresetpoint = constrain(nextInt(pressuresetpoint), 3, 13);

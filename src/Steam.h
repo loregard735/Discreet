@@ -3,10 +3,12 @@
 #include <Arduino.h>
 
 extern volatile bool steamMode;
-extern bool steamLeverHeld;   // pump switch on in steam mode: no shot until it goes off
 extern String brewTemp;
 
 bool inSteamMode();
+void setSteamMode(bool on);
+bool shotBlockedUntilPumpSwitchOff();
+void steamSwitchLoop();
 void steam();
 void steamTest();
 

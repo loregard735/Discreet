@@ -1,10 +1,13 @@
 #include "Steam.h"
 
+#include "BleLink.h"
 #include "Buzzer.h"
 #include "Heater.h"
 #include "Pins.h"
 #include "Pump.h"
+#include "Replay.h"
 #include "Shot.h"
+#include "SteamSwitch.h"
 #include "WebLog.h"
 
 String brewTemp;
@@ -16,7 +19,6 @@ static int pulseCount = 0;
 static const unsigned long STEAM_LOG_MS = 100;
 static const unsigned long STEAM_PUMP_MAX_MS = 60000;
 static const unsigned long PUMP_SWITCH_ON_WINDOW_MS = 300;
-static const unsigned long PUMP_SWITCH_OFF_MS = 1000;
 static bool steamTestTimedOut = false;
 
 static const int           STEAM_PULSE_POWER    = 130;
@@ -27,9 +29,35 @@ static const float         STEAM_OPEN_BAR       = 1.8;
 static const float         STEAM_READY_MARGIN_C = 5;
 static const float         STEAM_G_PER_PULSE    = 0.2;
 static const float         STEAM_WATER_CAP_G    = 80;
-bool steamLeverHeld = false;
+static SteamSwitch steamSwitch;
 volatile bool steamMode = false;
 bool inSteamMode() { return steamMode; }
+bool shotBlockedUntilPumpSwitchOff() { return steamSwitch.heldInSteam(); }
+
+void setSteamMode(bool on) {
+  setpoint = on ? steamSetpoint : brewSetpoint();
+  if (steamMode != on) bumpChangeCounter();
+  steamMode = on;
+}
+
+void steamSwitchLoop() {
+  switch (steamSwitch.update(digitalRead(zeroCrossPin), millis(), inSteamMode() && !acDetected)) {
+    case SteamSwitch::ENTER_STEAM:
+      Log.println("[steam] pump switch on, off, on: steam mode");
+      shotEnd();
+      pump.setBrightness(0);
+      setSteamMode(true);
+      beepBuzzer(1, 400, 0);
+      break;
+    case SteamSwitch::LEAVE_STEAM:
+      Log.println("[steam] pump switch off: back to brew");
+      setSteamMode(false);
+      beepBuzzer(2, 80, 80);
+      break;
+    default:
+      break;
+  }
+}
 
 constexpr int kPowerUnsent = -1;
 static int powerToRemember(int power) { return otaActive ? kPowerUnsent : power; }
@@ -46,13 +74,8 @@ void steamTest() {
   unsigned long now = millis();
   if (digitalRead(zeroCrossPin) == LOW) lastLow = now;
   bool ac = now - lastLow < PUMP_SWITCH_ON_WINDOW_MS;
-  if (steamLeverHeld && now - lastLow > PUMP_SWITCH_OFF_MS) {
-    steamLeverHeld = false;
-    Log.println("[steam] pump switch off: shots allowed again");
-  }
 
   bool steam = inSteamMode() && !acDetected;
-  if (steam && ac) steamLeverHeld = true;
   if (!steam) {
     if (wasSteam) { pump.setBrightness(0); Log.println("[steam] test off"); }
     wasSteam = false;

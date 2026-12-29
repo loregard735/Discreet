@@ -3,7 +3,6 @@
 #include <Arduino.h>
 
 #include "BleScale.h"
-#include "LeverOffSinceBoot.h"
 #include "LoadCell.h"
 #include "Heater.h"
 #include "Pins.h"
@@ -35,6 +34,7 @@ ShotRecorder shotRec;
 static const bool RELAY_ON = HIGH;
 static const unsigned long PUMP_OFF_TO_VALVE_MS = 100;
 static const unsigned long LAST_DRIPS_MS = 3000;
+static const int LEVER_OFF_READS = 100;
 static bool relayState = false;
 static unsigned long weightReachedTime = 0;
 
@@ -46,8 +46,6 @@ static float cupFlow = NAN;
 static bool recordingOver = false;
 static bool recordingSaved = false;
 
-static LeverOffSinceBoot leverOffSinceBoot;
-static bool leverOnAtBootLogged = false;
 static bool shotStarted = false;
 static bool pumpPowerSetPreinf = false;
 static bool pumpPowerSetExtraction = false;
@@ -91,13 +89,24 @@ void valveRelayBegin() {
   pinMode(RELAY_PIN, OUTPUT);
 }
 
+void shotEnd() {
+  if (!acDetected) return;
+  endRecording();
+  acDetected = false;
+  recordingOver = false;
+  shotStarted = false;
+  pumpPowerSetPreinf = false;
+  pumpPowerSetExtraction = false;
+  offcount = 0;
+  weightReached = false;
+  relayState = false;
+  digitalWrite(RELAY_PIN, !RELAY_ON);
+  replayShotEnded(recordingSaved);
+}
+
 void shotLoop() {
-  bool leverAllowsShot = leverOffSinceBoot.allowsShot(digitalRead(zeroCrossPin));
-  if (leverOffSinceBoot.leverWasOnAtBoot() && !leverOnAtBootLogged) {
-    leverOnAtBootLogged = true;
-    Log.println("[shot] lever on at boot: no shot until it is switched off");
-  }
-  if (leverAllowsShot && !acDetected && !PIDonly && !inSteamMode() && !steamLeverHeld) {
+  bool leverOn = digitalRead(zeroCrossPin) == LOW;
+  if (leverOn && !acDetected && !PIDonly && !inSteamMode() && !shotBlockedUntilPumpSwitchOff()) {
     acDetectedTime = millis();
     acDetected = true;
   }
@@ -241,18 +250,8 @@ void shotLoop() {
     if (digitalRead(zeroCrossPin) == HIGH) offcount++;
     else offcount = 0;
 
-    if (offcount >= LeverOffSinceBoot::OFF_READS) {
-      endRecording();
-      acDetected = false;
-      recordingOver = false;
-      shotStarted = false;
-      pumpPowerSetPreinf = false;
-      pumpPowerSetExtraction = false;
-      offcount = 0;
-      weightReached = false;
-      relayState = false;                    // <-- add
-      digitalWrite(RELAY_PIN, !RELAY_ON);    // <-- add
-      replayShotEnded(recordingSaved);
+    if (offcount >= LEVER_OFF_READS) {
+      shotEnd();
     }
   }
 }
