@@ -34,12 +34,17 @@ ShotRecorder shotRec;
 
 static const bool RELAY_ON = HIGH;
 static const unsigned long PUMP_OFF_TO_VALVE_MS = 100;
+static const unsigned long LAST_DRIPS_MS = 3000;
 static bool relayState = false;
 static unsigned long weightReachedTime = 0;
 
 static WeightArm weightArm;
 static uint32_t tareAcksAtStart = 0;
 static bool weightReached = false;
+static prof::FlowMeter cupFlowMeter;
+static float cupFlow = NAN;
+static bool recordingOver = false;
+static bool recordingSaved = false;
 
 static LeverOffSinceBoot leverOffSinceBoot;
 static bool leverOnAtBootLogged = false;
@@ -56,6 +61,12 @@ static void stopPump() {
   pump.setBrightness(pumppower);
 }
 
+static void endRecording() {
+  if (recordingOver) return;
+  recordingSaved = shotRec.finish(millis() - acDetectedTime);
+  recordingOver = true;
+}
+
 static float armedCupWeight() {
   if (!weightArm.armed()) return NAN;
   if (weightSource == WEIGHT_BLE_SCALE && scaleConnected) return weightArm.cupWeight(scaleWeight);
@@ -70,6 +81,10 @@ ClassicRecipe shotClassicRecipe() {
 }
 
 bool shotPumpRunning() { return acDetected && !weightReached; }
+
+float shotCupFlowGPerS() { return shotPumpRunning() ? cupFlow : NAN; }
+
+bool shotRecording() { return acDetected && !recordingOver; }
 
 void valveRelayBegin() {
   digitalWrite(RELAY_PIN, !RELAY_ON);
@@ -93,6 +108,8 @@ void shotLoop() {
     // Run once at shot start
     if (!shotStarted) {
       shotStarted = true;
+      cupFlowMeter.reset();
+      cupFlow = NAN;
       tareRequested = true;
       loadCellTareRequested = true;
       replayShotStarted();
@@ -113,13 +130,12 @@ void shotLoop() {
       if (shotUsesProfileEngine()) profileShotStart(armedCupWeight());
     }
 
-    // Extraction history: until the lever is switched off, drips after the pump included
     {
       float w = weightSource == WEIGHT_BLE_SCALE ? (scaleConnected ? weightArm.cupWeight(scaleWeight) : NAN)
               : weightSource == WEIGHT_LOAD_CELL ? (loadCellValid ? weightArm.cupWeight(loadCellWeight) : NAN) : NAN;
       shotRec.sample(millis() - acDetectedTime, w, currentPressure,
                      probeFault ? NAN : (float)(input - offset), pumppower,
-                     shotPumpPressureTarget());
+                     shotPumpPressureTarget(), heaterPower255);
     }
 
 
@@ -157,6 +173,8 @@ void shotLoop() {
             break;
         }
       }
+
+      cupFlow = cupFlowMeter.update(millis(), armedCupWeight());
 
       const ClassicRecipe c = shotClassicRecipe();
       if (shotUsesProfileEngine()) {
@@ -217,14 +235,16 @@ void shotLoop() {
       relayState = true;
       digitalWrite(RELAY_PIN, RELAY_ON);
     }
+    if (relayState && millis() - weightReachedTime >= LAST_DRIPS_MS) endRecording();
 
     // AC Turned off
     if (digitalRead(zeroCrossPin) == HIGH) offcount++;
     else offcount = 0;
 
     if (offcount >= LeverOffSinceBoot::OFF_READS) {
-      bool saved = shotRec.finish(millis() - acDetectedTime);
+      endRecording();
       acDetected = false;
+      recordingOver = false;
       shotStarted = false;
       pumpPowerSetPreinf = false;
       pumpPowerSetExtraction = false;
@@ -232,7 +252,7 @@ void shotLoop() {
       weightReached = false;
       relayState = false;                    // <-- add
       digitalWrite(RELAY_PIN, !RELAY_ON);    // <-- add
-      replayShotEnded(saved);
+      replayShotEnded(recordingSaved);
     }
   }
 }

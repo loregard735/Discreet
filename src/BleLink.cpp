@@ -288,7 +288,7 @@ double settled(const double &v) {
 
 void buildLive(uint8_t out[LIVE_LEN]) {
   bleproto::Live l;
-  bool shot = acDetected;
+  bool shot = shotRecording();
   bool scale = scaleConnected, cell = loadCellValid;
   bool steam = steamMode;
   int off = offset;

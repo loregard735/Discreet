@@ -164,6 +164,8 @@ and the old file is kept as `/profiles.json.bak`.
 The file format is documented at the top of [src/ProfileStore.h](src/ProfileStore.h); the
 phase logic is [src/ProfileEngine.h](src/ProfileEngine.h), tested on the PC with
 `g++ -std=c++17 -Isrc tools/profile-test/test.cpp -o /tmp/pt && /tmp/pt`.
+The heat pulses and flow heat ([src/HeatPulse.h](src/HeatPulse.h)) are tested the same way with
+`g++ -std=c++17 -Isrc tools/heat-pulse-test/test.cpp -o /tmp/hp && /tmp/hp`.
 
 ---
 
@@ -191,7 +193,7 @@ A shot long enough to be recorded uses the replay up and the temperature goes ba
 brew screen's. A run shorter than 5 s (a group flush, which is not saved as a shot) leaves
 the replay armed, temperature included. The armed replay is kept in RAM only:
 `GET /replay?cancel=1` or a reboot disarms it. A replay never changes the brew screen's
-recipe, the selected profile, manual mode or the list of profiles, and boost, PID, the
+recipe, the selected profile, manual mode or the list of profiles, and heat pulses, PID, the
 weight cut-off's settings and the scale are not part of it.
 
 The machine follows a `manualTrace` by linear interpolation between its points, uses the
@@ -216,8 +218,10 @@ Key variables at the top of the sketch you may want to adjust:
 | `PrePressureSetpoint` | `3` | Pre-infusion pressure (bar) |
 | `preinftime` | `8000` | Pre-infusion duration (ms) |
 | `Kp / Ki / Kd` | `48 / 8 / 50` | PID tuning values |
-| `shotBoostC / shotBoostSecs` | `5 / 25` | Extra °C when extraction starts, and seconds to fade back |
-| `shotBoostLeadSecs` | `5` | Seconds before the end of pre-infusion or bloom that the boost comes on. In a profile, extraction is the first phase that can go above 4 bar |
+| `heatPulseStartSecs` | `1` | Seconds of full heat when a shot starts |
+| `heatPulseExtractionSecs` | `2` | Seconds of full heat when extraction starts. In a profile, extraction is the first phase that can go above 4 bar |
+| `heatPulseLeadSecs` | `0` | Seconds before the end of pre-infusion or bloom that the extraction pulse starts |
+| `heatFlowPercent` | `80` | Extra heat that follows the flow measured by the scale. 100 is all it takes to warm the water replacing what went into the cup |
 
 ### Temperature Offset
 

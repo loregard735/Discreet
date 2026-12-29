@@ -2,12 +2,12 @@
 
 #include "BleLink.h"
 #include "ConfigFile.h"
+#include "HeatPulse.h"
 #include "Heater.h"
 #include "ProfileStore.h"
 #include "Pump.h"
 #include "Replay.h"
 #include "Shot.h"
-#include "ShotBoost.h"
 #include "WebLog.h"
 
 prof::Profile activeProfile;
@@ -141,10 +141,10 @@ float livePumpPressureTarget() { return pumpPressureTarget(true); }
 float shotSecsToExtraction() {
   if (!shotPumpRunning()) return NAN;
   uint32_t shotMs = millis() - acDetectedTime;
-  if (runsManual()) return shotPumpPressureTarget() > boost::EXTRACTION_BAR ? 0 : NAN;
+  if (runsManual()) return shotPumpPressureTarget() > heat::EXTRACTION_BAR ? 0 : NAN;
   if (runsProfile()) {
     if (profileRunner.ended()) return NAN;
-    return boost::secsToExtraction(runningProfile(), profileRunner.phase(), profileRunner.phaseSecs(shotMs), shotMs / 1000.0f);
+    return heat::secsToExtraction(runningProfile(), profileRunner.phase(), profileRunner.phaseSecs(shotMs), shotMs / 1000.0f);
   }
   ClassicRecipe c = shotClassicRecipe();
   return max(0.0f, c.preinfusion + c.bloom - shotMs / 1000.0f);

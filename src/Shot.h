@@ -31,3 +31,5 @@ ClassicRecipe shotClassicRecipe();
 void valveRelayBegin();   // first thing at boot: valve closed
 void shotLoop();
 bool shotPumpRunning();
+bool shotRecording();
+float shotCupFlowGPerS();

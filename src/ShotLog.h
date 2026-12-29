@@ -5,7 +5,8 @@
 // so the shot itself never waits on the SD card. When the shot ends, finish() marks
 // it ready and loop() calls submitIfPending(), which hands the write to the storage
 // task (Storage.h). That job writes, in one go:
-//   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255, pump pressure target bar|null]
+//   /shots/<id>.json   recipe + samples [t s, weight g|null, pressure bar, temp C|null, pump 0-255, pump pressure target bar|null,
+//                      heater 0-255]
 //                      + with a profile: "profile" and "phaseMarks" [[t s, phase index], ...]
 //   /shots/index.csv   one summary line per shot, read by history.html
 // Shot ids keep counting across reboots (NVS). Shots shorter than MIN_SHOT_MS
@@ -67,11 +68,11 @@ public:
 
   // t_ms since the shot started; weight NAN when there is no scale, temp NAN on a probe fault
   void sample(uint32_t t_ms, float weight, float pressure, float temp, int pump,
-              float pressureTarget) {
+              float pressureTarget, uint8_t heater) {
     if (!recording || count >= MAX_SAMPLES) return;
     if (count && t_ms - lastSample < SAMPLE_MS) return;
     lastSample = t_ms;
-    samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255), pressureTarget};
+    samples[count++] = {t_ms, weight, pressure, temp, (uint8_t)constrain(pump, 0, 255), heater, pressureTarget};
   }
 
   // A profile phase started at t_ms
@@ -191,7 +192,7 @@ private:
       f.print(recipe.replayLabel);
       f.print("\",");
     }
-    f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\",\"pt\"],\"samples\":[");
+    f.print("\"cols\":[\"t\",\"w\",\"p\",\"T\",\"pump\",\"pt\",\"heat\"],\"samples\":[");
     for (uint16_t i = 0; i < count; i++) {
       const Sample &s = samples[i];
       f.print(i ? ",[" : "[");
@@ -206,6 +207,8 @@ private:
       f.print(s.pump);
       f.print(',');
       printNum(f, s.pressureTarget, 1);
+      f.print(',');
+      f.print(s.heater);
       f.print(']');
     }
     f.print("]}\n");
@@ -234,7 +237,7 @@ private:
   struct Sample {
     uint32_t t_ms;
     float weight, pressure, temp;
-    uint8_t pump;
+    uint8_t pump, heater;
     float pressureTarget;
   };
 

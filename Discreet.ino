@@ -62,7 +62,7 @@ void setup() {
 }
 
 void loop() {
-  crumb("shotsave"); if (!acDetected) shotRec.submitIfPending();
+  crumb("shotsave"); if (!shotPumpRunning()) shotRec.submitIfPending();
   crumb("recipe"); saveRecipeIfChanged();
   crumb("pressure"); GetPressure();
   crumb("queued"); loopRunQueued();

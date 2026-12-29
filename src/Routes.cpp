@@ -127,9 +127,10 @@ static Response configInUse() {
     doc["targetWeight"] = targetWeight;
     doc["weightOffset"] = weightOffset;
     doc["steamSetpoint"] = steamSetpoint - offset;
-    doc["shotBoost"] = shotBoostC;
-    doc["shotBoostSecs"] = shotBoostSecs;
-    doc["shotBoostLeadSecs"] = shotBoostLeadSecs;
+    doc["heatPulseStartSecs"] = heatPulseStartSecs;
+    doc["heatPulseExtractionSecs"] = heatPulseExtractionSecs;
+    doc["heatPulseLeadSecs"] = heatPulseLeadSecs;
+    doc["heatFlowPercent"] = heatFlowPercent;
     doc["PIDonly"] = PIDonly;
     doc["bleScale"] = (bool)bleScaleOn;
     doc["weightStop"] = (bool)weightStopOn;
@@ -171,7 +172,7 @@ static Response handleSaveConfig(const Request &req) {
   }
 
   bool fixed = false;
-  float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newBoost, newBoostS, newBoostLead;
+  float newOffset, newKp, newKi, newKd, newTarget, newWOffset, newSet, newSteam, newPulseStart, newPulseExtraction, newPulseLead, newFlowHeat;
   bool read = runInLoop([&] {
     newOffset  = cfgValue(doc, "offset",        0,  15,   8, offset, fixed);
     newKp      = cfgValue(doc, "Kp",            0, 500,  75, Kp, fixed);
@@ -181,9 +182,10 @@ static Response handleSaveConfig(const Request &req) {
     newWOffset = cfgValue(doc, "weightOffset",  0,  10,   1, weightOffset, fixed);
     newSet     = cfgValue(doc, "setpoint",      0, 100,  90, setpointBoot - offset, fixed);
     newSteam   = cfgValue(doc, "steamSetpoint", 0, 150, 135, steamSetpoint - offset, fixed);
-    newBoost   = cfgValue(doc, "shotBoost",     0,  10,   5, shotBoostC, fixed);
-    newBoostS  = cfgValue(doc, "shotBoostSecs", 0,  60,  25, shotBoostSecs, fixed);
-    newBoostLead = cfgValue(doc, "shotBoostLeadSecs", 0, 30, 5, shotBoostLeadSecs, fixed);
+    newPulseStart      = cfgValue(doc, "heatPulseStartSecs",      0, HEAT_PULSE_SECS_MAX, 1, heatPulseStartSecs, fixed);
+    newPulseExtraction = cfgValue(doc, "heatPulseExtractionSecs", 0, HEAT_PULSE_SECS_MAX, 2, heatPulseExtractionSecs, fixed);
+    newPulseLead       = cfgValue(doc, "heatPulseLeadSecs",       0, HEAT_PULSE_LEAD_SECS_MAX, 0, heatPulseLeadSecs, fixed);
+    newFlowHeat        = cfgValue(doc, "heatFlowPercent",         0, HEAT_FLOW_PERCENT_MAX, 80, heatFlowPercent, fixed);
 
     if (!doc.containsKey("pressure"))    doc["pressure"]    = pressuresetpoint;
     if (!doc.containsKey("preinfusion")) doc["preinfusion"] = preinftime;
@@ -217,6 +219,7 @@ static Response handleSaveConfig(const Request &req) {
   if (!merged.is<JsonObject>()) merged.to<JsonObject>();
   for (JsonPairConst kv : doc.as<JsonObjectConst>()) merged[kv.key()] = kv.value();
   merged.remove("profile");
+  for (const char *old : {"shotBoost", "shotBoostSecs", "shotBoostLeadSecs"}) merged.remove(old);
   if (!merged["bluetoothOnlyAfterS"].is<long>()) merged["bluetoothOnlyAfterS"] = bluetoothOnlyAfterS;
   if (merged.overflowed()) return text(500, "Config too large");
 
@@ -232,9 +235,10 @@ static Response handleSaveConfig(const Request &req) {
     setpointBoot  = newSet + offset;
     steamSetpoint = newSteam + offset;
     setpoint      = steamMode ? steamSetpoint : brewSetpoint();
-    shotBoostC    = newBoost;
-    shotBoostSecs = (int)newBoostS;
-    shotBoostLeadSecs = (int)newBoostLead;
+    heatPulseStartSecs = newPulseStart;
+    heatPulseExtractionSecs = newPulseExtraction;
+    heatPulseLeadSecs = newPulseLead;
+    heatFlowPercent = newFlowHeat;
     PIDonly       = merged["PIDonly"] | PIDonly;
     bleScaleOn    = merged["bleScale"] | true;
     weightStopOn  = merged["weightStop"] | true;
@@ -454,14 +458,14 @@ static Response handleGetValues(const Request &req) {
     doc["profileId"] = profileOn ? activeProfileId : "";
     doc["manual"] = manualOn;
     doc["manualBar"] = manualBar;
-    doc["shotMs"] = acDetected ? (millis() - acDetectedTime) : 0;
+    doc["shotMs"] = shotRecording() ? (millis() - acDetectedTime) : 0;
     doc["running"] = shotPumpRunning();
     doc["pressureTarget"] = shotPressureTarget();
     const prof::Profile *shown = replayMode() == REPLAY_PROFILE ? &replayProfile() : profileOn ? &activeProfile : nullptr;
     if (shown) {
       doc["profileTarget"] = shotTarget();
       doc["phases"] = shown->nPhases;
-      int ph = acDetected ? profileRunner.phase() : -1;
+      int ph = shotRecording() ? profileRunner.phase() : -1;
       doc["phase"] = ph;
       if (ph >= 0 && ph < shown->nPhases) doc["phaseName"] = shown->phases[ph].name;
     }
@@ -677,7 +681,7 @@ static Response handleShotTest(const Request &) {
       float w = t < 8000 ? 0 : min(36.0f, (t - 8000) / 1000.0f * 1.7f);
       float p = t < 8000 ? 3.0f : 9.0f;
       shotRec.sample(t, w, p, 93.0f + (t % 3000) / 3000.0f, t < 27000 ? 200 : 0,
-                     t < 8000 ? 3.0f : 9.0f);
+                     t < 8000 ? 3.0f : 9.0f, 0);
       if (t == 27000) shotRec.pumpStopped(t);
     }
     shotRec.finish(30000);

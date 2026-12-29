@@ -5,7 +5,7 @@
 
 #include "ProfileEngine.h"
 
-namespace boost {
+namespace heat {
 
 static constexpr float EXTRACTION_BAR = 4.0f;
 
@@ -37,24 +37,29 @@ inline float secsToExtraction(const prof::Profile &p, int phase, float phaseSecs
   return NAN;
 }
 
-class ShotBoost {
+inline float flowHeat255(float gPerS, float waterC, float percent) {
+  constexpr float INLET_C = 25, HEATER_W = 1370, J_PER_G_C = 4.19f, MAX_G_PER_S = 4;
+  if (!(gPerS > 0) || waterC <= INLET_C) return 0;
+  float watts = fminf(gPerS, MAX_G_PER_S) * J_PER_G_C * (waterC - INLET_C) * percent / 100;
+  return fminf(watts / HEATER_W, 1) * 255;
+}
+
+class HeatPulses {
 public:
   void reset() { extracting = false; }
 
-  double update(uint32_t shotMs, float secsToExtraction, double leadS, double fadeS, double maxC) {
-    if (!extracting && secsToExtraction <= 0) {
+  bool on(uint32_t shotMs, float secsToExtraction, double startS, double leadS, double extractionS) {
+    if (!extracting && secsToExtraction <= leadS) {
       extracting = true;
-      extractionMs = shotMs;
+      extractionPulseMs = shotMs;
     }
-    if (maxC <= 0 || fadeS <= 0) return 0;
-    if (!extracting) return secsToExtraction <= leadS ? maxC : 0;
-    double left = 1.0 - (shotMs - extractionMs) / (fadeS * 1000.0);
-    return left > 0 ? maxC * left : 0;
+    if (shotMs < startS * 1000) return true;
+    return extracting && shotMs - extractionPulseMs < extractionS * 1000;
   }
 
 private:
   bool extracting = false;
-  uint32_t extractionMs = 0;
+  uint32_t extractionPulseMs = 0;
 };
 
-}  // namespace boost
+}  // namespace heat

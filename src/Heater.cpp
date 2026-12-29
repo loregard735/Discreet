@@ -2,24 +2,26 @@
 
 #include <Arduino.h>
 
+#include "HeatPulse.h"
 #include "HttpTask.h"
 #include "Pins.h"
 #include "Profiles.h"
 #include "Pump.h"
 #include "Shot.h"
-#include "ShotBoost.h"
 #include "Steam.h"
 #include "WebLog.h"
 
 double setpoint, input, output, setpointBoot;
 double Kp = 48.0, Ki = 8, Kd = 50.0;
 
-double shotBoostC = 5;
-int shotBoostSecs = 25;
-int shotBoostLeadSecs = 5;
+double heatPulseStartSecs = 1;
+double heatPulseExtractionSecs = 2;
+double heatPulseLeadSecs = 0;
+double heatFlowPercent = 80;
+uint8_t heaterPower255 = 0;
+static double flowHeat255 = 0;
 double pidTarget;
-static bool shotBoosting = false;
-static boost::ShotBoost boostCurve;
+static heat::HeatPulses heatPulses;
 
 PID myPID(&input, &output, &pidTarget, Kp, Ki, Kd, DIRECT);
 
@@ -36,6 +38,7 @@ static const double HOLD_OUTPUT_PER_C = STEAM_HOLD_OUTPUT / (STEAM_PROBE_C - ROO
 static const double MIN_PROPORTIONAL_BAND = 2.0;
 static const double MAX_PROPORTIONAL_BAND = 15.0;
 static const double FULL_POWER_HYSTERESIS = 2.0;
+static const double HEAT_PULSE_MAX_OVER_C = 4;
 
 static unsigned long lastPIDTime = 0;
 
@@ -99,26 +102,25 @@ static void handOverToPIDAtHoldingPower() {
   myPID.SetMode(AUTOMATIC);
 }
 
-static void resetIntegralToHoldingPower() {
-  myPID.SetMode(MANUAL);
-  handOverToPIDAtHoldingPower();
+static bool heatPulseOn() {
+  static bool wasOn = false;
+  bool on = false;
+  if (!acDetected) {
+    heatPulses.reset();
+  } else if (shotPumpRunning() && !inSteamMode()) {
+    on = heatPulses.on(millis() - acDetectedTime, shotSecsToExtraction(), heatPulseStartSecs, heatPulseLeadSecs,
+                       heatPulseExtractionSecs) &&
+         input < setpoint + HEAT_PULSE_MAX_OVER_C;
+  }
+  if (on != wasOn) Log.printf("[heater] pulse %s at %.1f s, %.1f C\n", on ? "on" : "off", (millis() - acDetectedTime) / 1000.0, input - offset);
+  wasOn = on;
+  return on;
 }
 
-static double shotBoost() {
-  double extraC = 0;
-  if (!acDetected) {
-    boostCurve.reset();
-  } else if (!inSteamMode()) {
-    extraC = boostCurve.update(millis() - acDetectedTime, shotSecsToExtraction(), shotBoostLeadSecs, shotBoostSecs, shotBoostC);
-  }
-  if (extraC > 0) {
-    if (!shotBoosting) Log.printf("[heater] boost on at %.1f s\n", (millis() - acDetectedTime) / 1000.0);
-    shotBoosting = true;
-  } else if (shotBoosting) {
-    shotBoosting = false;
-    if (myPID.GetMode() == AUTOMATIC) resetIntegralToHoldingPower();
-  }
-  return extraC;
+static void addFlowHeat() {
+  bool flowing = shotPumpRunning() && !inSteamMode();
+  flowHeat255 = flowing ? heat::flowHeat255(shotCupFlowGPerS(), setpoint - offset, heatFlowPercent) : 0;
+  myPID.SetOutputLimits(-flowHeat255, 255 - flowHeat255);
 }
 
 static void fullPowerUntilProportionalBand() {
@@ -139,7 +141,10 @@ static unsigned long ssrWindowStart = 0;
 static void driveSSR() {
   unsigned long now = millis();
   if (now - ssrWindowStart >= SSR_WINDOW) ssrWindowStart = now;
-  digitalWrite(SSR_PIN, (now - ssrWindowStart) < output * SSR_WINDOW / 255.0 ? HIGH : LOW);
+  bool pulse = heatPulseOn();
+  double power = pulse ? 255 : constrain(output + flowHeat255, 0.0, 255.0);
+  heaterPower255 = (uint8_t)power;
+  digitalWrite(SSR_PIN, pulse || (now - ssrWindowStart) < power * SSR_WINDOW / 255.0 ? HIGH : LOW);
 }
 
 static const unsigned long OTA_LOG_MS = 1000;
@@ -174,6 +179,7 @@ void runPID() {
 
     if (isnan(input) || input < 0 || input > 160) {
       output = 0;
+      heaterPower255 = 0;
       digitalWrite(SSR_PIN, LOW); // SSR Off
       if (!probeFault) {  // once per fault, not 4x a second
         probeFault = true;
@@ -187,7 +193,8 @@ void runPID() {
       Log.printf("[warn] thermocouple back: %.2f C\n", input);
     }
 
-    pidTarget = setpoint + shotBoost();
+    pidTarget = setpoint;
+    addFlowHeat();
     fullPowerUntilProportionalBand();
     myPID.Compute();
   }

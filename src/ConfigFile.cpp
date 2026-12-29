@@ -101,9 +101,10 @@ void loadSDConfig() {
     targetWeight = constrain((double)(doc["targetWeight"] | targetWeight), 0.0, TARGET_WEIGHT_MAX);
     weightOffset = doc["weightOffset"] | weightOffset;
     steamSetpoint = doc["steamSetpoint"] | steamSetpoint;
-    shotBoostC    = constrain((double)(doc["shotBoost"] | shotBoostC), 0.0, 10.0);
-    shotBoostSecs = constrain((int)(doc["shotBoostSecs"] | shotBoostSecs), 0, 60);
-    shotBoostLeadSecs = constrain((int)(doc["shotBoostLeadSecs"] | shotBoostLeadSecs), 0, 30);
+    heatPulseStartSecs      = constrain((double)(doc["heatPulseStartSecs"] | heatPulseStartSecs), 0.0, HEAT_PULSE_SECS_MAX);
+    heatPulseExtractionSecs = constrain((double)(doc["heatPulseExtractionSecs"] | heatPulseExtractionSecs), 0.0, HEAT_PULSE_SECS_MAX);
+    heatPulseLeadSecs       = constrain((double)(doc["heatPulseLeadSecs"] | heatPulseLeadSecs), 0.0, HEAT_PULSE_LEAD_SECS_MAX);
+    heatFlowPercent         = constrain((double)(doc["heatFlowPercent"] | heatFlowPercent), 0.0, HEAT_FLOW_PERCENT_MAX);
     PIDonly = doc["PIDonly"] | PIDonly;
     bleScaleOn = doc["bleScale"] | true;
     weightStopOn = doc["weightStop"] | true;
@@ -266,7 +267,7 @@ void printConfig() {
   if (myPID.GetKp() != Kp || myPID.GetKi() != Ki || myPID.GetKd() != Kd) {
     Log.println("[cfg] PID rejected the config.json tunings (negative value?), keeping the ones in use");
   }
-  Log.printf("[cfg] shot boost +%.1f C from %d s before extraction, fading over %d s\n", shotBoostC, shotBoostLeadSecs, shotBoostSecs);
+  Log.printf("[cfg] heat pulses: %.1f s at the start, %.1f s from %.1f s before extraction | flow heat %.0f%%\n", heatPulseStartSecs, heatPulseExtractionSecs, heatPulseLeadSecs, heatFlowPercent);
   Log.printf("[cfg] shot: preinfusion %ds @ %d bar, bloom %ds, extraction %d bar, target %.0f g (-%.0f g)\n",
                 preinftime, PrePressureSetpoint, bloomtime, pressuresetpoint, targetWeight, weightOffset);
   if (profileOn) Log.printf("[cfg] profile '%s' (%d phases) replaces the recipe above\n", activeProfile.name, activeProfile.nPhases);

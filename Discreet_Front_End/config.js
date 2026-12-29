@@ -37,14 +37,17 @@ function loadConfig() {
       document.getElementById("Kd").value =
         data.Kd || 0;
 
-      document.getElementById("shotBoost").value =
-        data.shotBoost ?? 5;
+      document.getElementById("heatPulseStartSecs").value =
+        data.heatPulseStartSecs ?? 1;
 
-      document.getElementById("shotBoostSecs").value =
-        data.shotBoostSecs ?? 25;
+      document.getElementById("heatPulseExtractionSecs").value =
+        data.heatPulseExtractionSecs ?? 2;
 
-      document.getElementById("shotBoostLeadSecs").value =
-        data.shotBoostLeadSecs ?? 5;
+      document.getElementById("heatPulseLeadSecs").value =
+        data.heatPulseLeadSecs ?? 0;
+
+      document.getElementById("heatFlowPercent").value =
+        data.heatFlowPercent ?? 80;
 
       document.getElementById("setpoint").value =
         data.setpoint || 0;
@@ -108,16 +111,20 @@ function saveConfig() {
       document.getElementById("Kd").value
     ),
 
-    shotBoost: Number(
-      document.getElementById("shotBoost").value
+    heatPulseStartSecs: Number(
+      document.getElementById("heatPulseStartSecs").value
     ),
 
-    shotBoostSecs: Number(
-      document.getElementById("shotBoostSecs").value
+    heatPulseExtractionSecs: Number(
+      document.getElementById("heatPulseExtractionSecs").value
     ),
 
-    shotBoostLeadSecs: Number(
-      document.getElementById("shotBoostLeadSecs").value
+    heatPulseLeadSecs: Number(
+      document.getElementById("heatPulseLeadSecs").value
+    ),
+
+    heatFlowPercent: Number(
+      document.getElementById("heatFlowPercent").value
     ),
 
     setpoint: Number(
