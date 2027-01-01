@@ -8,6 +8,7 @@ extern String brewTemp;
 bool inSteamMode();
 void setSteamMode(bool on);
 bool shotBlockedUntilPumpSwitchOff();
+bool steamWandOpen();
 void steamSwitchLoop();
 void steam();
 void steamTest();

@@ -104,11 +104,21 @@ static void flowHeat() {
   CHECK(heat::flowHeat255(4, 140, 150) == 255);
 }
 
+static void steamFullPower() {
+  CHECK(heat::steamFullPower(true, 145, 152));
+  CHECK(heat::steamFullPower(true, 151.75, 152));
+  CHECK(heat::steamFullPower(true, 152.75, 152));
+  CHECK(!heat::steamFullPower(true, 153, 152));
+  CHECK(!heat::steamFullPower(true, NAN, 152));
+  CHECK(!heat::steamFullPower(false, 145, 152));
+}
+
 int main() {
   extractionPhases();
   prediction();
   pulses();
   flowHeat();
+  steamFullPower();
   printf(fails ? "\n%d FAILED\n" : "\nall ok\n", fails);
   return fails ? 1 : 0;
 }

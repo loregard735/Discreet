@@ -12,6 +12,7 @@
 
 String brewTemp;
 static bool steaming = false;
+static bool ready = false;
 
 static int steamTestPower = 0;
 static unsigned long pulseOnMs = 0, pulseEveryMs = 0, pulseStart = 0;
@@ -33,6 +34,8 @@ static SteamSwitch steamSwitch;
 volatile bool steamMode = false;
 bool inSteamMode() { return steamMode; }
 bool shotBlockedUntilPumpSwitchOff() { return steamSwitch.heldInSteam(); }
+
+bool steamWandOpen() { return inSteamMode() && !acDetected && ready && currentPressure < STEAM_OPEN_BAR; }
 
 void setSteamMode(bool on) {
   setpoint = on ? steamSetpoint : brewSetpoint();
@@ -67,7 +70,7 @@ void steamTest() {
   static unsigned long lastLow = 0, lastLog = 0, pumpOnSince = 0;
   static bool pumpOn = false;
   static int lastPower = kPowerUnsent;
-  static bool ready = false, capped = false;
+  static bool capped = false;
   static unsigned long lastAutoPulse = 0;
   static int autoPulses = 0;
 
@@ -79,10 +82,11 @@ void steamTest() {
   if (!steam) {
     if (wasSteam) { pump.setBrightness(0); Log.println("[steam] test off"); }
     wasSteam = false;
+    ready = false;
     return;
   }
   if (!wasSteam) {
-    Log.println("[steam] test on: ms,tempC,bar,raw,rawAvg16,ac,power");
+    Log.println("[steam] test on: ms,tempC,bar,raw,rawAvg16,ac,power,heater");
     wasSteam = true;
     pumpOn = false;
     lastPower = kPowerUnsent;
@@ -137,8 +141,8 @@ void steamTest() {
 
   if (now - lastLog >= STEAM_LOG_MS) {
     lastLog = now;
-    Log.printf("[steam] %lu,%.1f,%.2f,%d,%d,%d,%d\n", now, input - offset, currentPressure,
-               pressureRaw, pressureRawAvg, ac ? 1 : 0, power);
+    Log.printf("[steam] %lu,%.1f,%.2f,%d,%d,%d,%d,%d\n", now, input - offset, currentPressure,
+               pressureRaw, pressureRawAvg, ac ? 1 : 0, power, heaterPower255);
   }
 }
 

@@ -2,7 +2,7 @@ import { appendFileSync, writeFileSync, existsSync } from 'node:fs';
 
 const host = process.argv[2] || 'discreet.local';
 const out = process.argv[3] || `steam-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
-if (!existsSync(out)) writeFileSync(out, 'ms,tempC,bar,raw,rawAvg16,ac,power\n');
+if (!existsSync(out)) writeFileSync(out, 'ms,tempC,bar,raw,rawAvg16,ac,power,heater\n');
 
 let from = 0, boot = null, rest = '';
 console.log(`polling http://${host}/logData -> ${out}`);
@@ -22,8 +22,8 @@ for (;;) {
       const m = l.match(/^\[steam\] (\d+,.*)$/);
       if (m) {
         appendFileSync(out, m[1] + '\n');
-        const [, t, bar, , , ac, p] = m[1].split(',');
-        process.stdout.write(`\r${t} C  ${bar} bar  ac ${ac}  pump ${p}     `);
+        const [, t, bar, , , ac, p, heater] = m[1].split(',');
+        process.stdout.write(`\r${t} C  ${bar} bar  ac ${ac}  pump ${p}  heater ${heater}     `);
       } else if (l.startsWith('[steam]')) {
         appendFileSync(out, `# ${l}\n`);
         console.log(`\n${l}`);

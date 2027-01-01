@@ -44,6 +44,11 @@ inline float flowHeat255(float gPerS, float waterC, float percent) {
   return fminf(watts / HEATER_W, 1) * 255;
 }
 
+inline bool steamFullPower(bool wandOpen, double probeC, double targetC) {
+  constexpr double MAX_OVER_C = 1;
+  return wandOpen && probeC < targetC + MAX_OVER_C;
+}
+
 class HeatPulses {
 public:
   void reset() { extracting = false; }

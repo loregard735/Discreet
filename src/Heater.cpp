@@ -123,13 +123,17 @@ static void addFlowHeat() {
   myPID.SetOutputLimits(-flowHeat255, 255 - flowHeat255);
 }
 
+static void takeFullPower() {
+  if (myPID.GetMode() == AUTOMATIC) myPID.SetMode(MANUAL);
+  output = 255;
+}
+
 static void fullPowerUntilProportionalBand() {
   double proportionalBand = constrain(255.0 / max(myPID.GetKp(), 1.0),
                                       MIN_PROPORTIONAL_BAND, MAX_PROPORTIONAL_BAND);
   double error = pidTarget - input;
   if (error > proportionalBand + FULL_POWER_HYSTERESIS) {
-    if (myPID.GetMode() == AUTOMATIC) myPID.SetMode(MANUAL);
-    output = 255;
+    takeFullPower();
   } else if (myPID.GetMode() == MANUAL && error <= proportionalBand) {
     handOverToPIDAtHoldingPower();
   }
@@ -195,7 +199,8 @@ void runPID() {
 
     pidTarget = setpoint;
     addFlowHeat();
-    fullPowerUntilProportionalBand();
+    if (heat::steamFullPower(steamWandOpen(), input, pidTarget)) takeFullPower();
+    else fullPowerUntilProportionalBand();
     myPID.Compute();
   }
   if (!probeFault) driveSSR();
